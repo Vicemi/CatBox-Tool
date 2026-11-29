@@ -17,17 +17,34 @@ import { chooseProjectFile, downloadProject, projectStateOf } from './projects/p
 import { fmtCm, fmtMm } from './units.js';
 import { useT, setLang, LANGS } from './i18n/index.js';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { IconRuler2, IconBox, IconPalette, IconCube, IconPrinter, IconFolderOpen, IconDeviceFloppy, IconRestore, IconFileTypePdf, IconBrandGithub, IconLanguage, IconCircleCheck, IconAlertTriangle, IconSparkles } from '@tabler/icons-react';
+import * as Tooltip from '@radix-ui/react-tooltip';
+import { IconRuler2, IconBox, IconPalette, IconCube, IconPrinter, IconFolderOpen, IconDeviceFloppy, IconRestore, IconFileTypePdf, IconBrandGithub, IconLanguage, IconCircleCheck, IconAlertTriangle, IconSparkles, IconHelpCircle } from '@tabler/icons-react';
 import { openExternal } from './platform.js';
 import { DialogHost, ask, notifyError } from './ui/dialogs.jsx';
 import { AIModulesDialog } from './ui/AIModules.jsx';
+import { HelpDialog } from './ui/HelpDialog.jsx';
+import { CATBOX_REPO } from './links.js';
 
-const REPO_URL = 'https://github.com/yuyou-dev/OpenBox3D'; // proyecto original en el que se basa CatBox Tool
+const tipSt = { background: '#211d18', color: '#f5f1e8', border: '1px solid #453e34', borderRadius: 6, padding: '4px 9px', fontSize: 11.5, boxShadow: '0 6px 18px rgba(0,0,0,0.35)', zIndex: 100 };
+// Botón de la barra superior: icono con etiqueta que aparece al pasar el cursor (tooltip).
+function ToolBtn({ label, onClick, children, primary, style }) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
+        <button aria-label={label} onClick={onClick} className={'hbtn' + (primary ? ' primary' : '')} style={style}>{children}</button>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content side="bottom" sideOffset={6} style={tipSt}>{label}</Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
 
 export function App() {
   const s = useStore();
   const t = useT();
   const [aiOpen, setAiOpen] = React.useState(false);
+  const [helpOpen, setHelpOpen] = React.useState(false);
   const m = store.mat();
   const g = geomOf(s, m.t);
   const sw = g.sbb[2] - g.sbb[0], sh = g.sbb[3] - g.sbb[1];
@@ -45,8 +62,6 @@ export function App() {
     ['three', '3D', IconCube],
     ['output', t('Salida'), IconPrinter]
   ];
-  const hb = { display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderRadius: 6, border: '1px solid #6a6151', cursor: 'pointer', fontSize: 12, background: 'transparent', color: '#e8dfcc', whiteSpace: 'nowrap', textDecoration: 'none' };
-
   const importProject = async () => {
     try {
       const doc = await chooseProjectFile();
@@ -65,39 +80,41 @@ export function App() {
 
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: '#f5f1e8', fontSize: 13 }}>
-      <div style={{ height: 48, flex: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '0 12px', background: '#211d18', color: '#f5f1e8', whiteSpace: 'nowrap', overflow: 'hidden' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+      <div style={{ height: 52, flex: 'none', display: 'flex', alignItems: 'center', gap: 6, padding: '0 12px', background: '#211d18', color: '#f5f1e8', whiteSpace: 'nowrap', overflow: 'hidden', boxShadow: '0 1px 0 rgba(0,0,0,0.25)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, flex: 'none' }}>
           <img src={asset('/brand/catbox-logo-white.png')} alt="CatBox Tool" style={{ width: 28, height: 28, display: 'block' }} />
           <b style={{ fontFamily: "'Tomcat','Noto Sans',sans-serif", fontSize: 19, fontWeight: 400, letterSpacing: '0.03em' }}>CatBox Tool</b>
         </div>
-        <div style={{ display: 'flex', gap: 4, marginLeft: 5 }}>
+        <div style={{ width: 1, height: 24, background: '#3a342c', margin: '0 6px', flex: 'none' }} />
+        <div style={{ display: 'flex', gap: 2, flex: 'none' }}>
           {tabs.map(tb => (
             <button key={tb[0]} onClick={() => store.set({ view: tb[0] })}
-              style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 6, border: 'none', cursor: 'pointer', fontSize: 13, whiteSpace: 'nowrap', flex: 'none', background: s.view === tb[0] ? '#9a5b1f' : 'transparent', color: s.view === tb[0] ? '#fff' : '#cfc7b8', fontWeight: s.view === tb[0] ? 700 : 400 }}>{React.createElement(tb[2], { size: 16, stroke: 1.8 })}{tb[1]}</button>
+              style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 6, border: 'none', cursor: 'pointer', fontSize: 13, whiteSpace: 'nowrap', flex: 'none', background: s.view === tb[0] ? '#9a5b1f' : 'transparent', color: s.view === tb[0] ? '#fff' : '#cfc7b8', fontWeight: s.view === tb[0] ? 700 : 500 }}>{React.createElement(tb[2], { size: 16, stroke: 1.8 })}{tb[1]}</button>
           ))}
         </div>
         <div style={{ flex: 1 }} />
-        <div title={(okAll ? t('Validación de estructura correcta') : t('Avisos en capas de diseño: {n}', { n: warnN })) + ' · ' + t('Cortes') + ' ' + g.cutN + ' · ' + t('Pliegues') + ' ' + g.creaseN}
-          style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: okAll ? '#8fc79e' : '#f0b070', whiteSpace: 'nowrap', flex: 'none', minWidth: 0, overflow: 'hidden' }}>
-          {okAll ? <IconCircleCheck size={16} /> : <IconAlertTriangle size={16} />}
-          {okAll ? t('Todo correcto') : t('Avisos') + ' ' + warnN}
-        </div>
-        <button onClick={importProject} style={hb}><IconFolderOpen size={15} />{t('Importar')}</button>
-        <button onClick={exportProject} style={hb}><IconDeviceFloppy size={15} />{t('Guardar')}</button>
-        <button onClick={resetPreset} title={t('Volver a la caja de ejemplo incluida')} style={hb}><IconRestore size={15} />{t('Ejemplo')}</button>
-        <button onClick={() => setAiOpen(true)} title={t('Módulos IA')} style={hb}><IconSparkles size={15} />{t('Módulos IA')}</button>
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild><button aria-label={t('Idioma')} style={hb}><IconLanguage size={15} />{s.lang.toUpperCase()}</button></DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content sideOffset={6} align="end" style={{ background: '#fdfcf7', border: '1px solid #ded5c4', borderRadius: 8, padding: 4, boxShadow: '0 8px 24px rgba(33,29,24,0.18)', zIndex: 50 }}>
-              {LANGS.map(([id, name]) => (
-                <DropdownMenu.Item key={id} onSelect={() => setLang(id)} style={{ padding: '6px 12px', fontSize: 13, borderRadius: 5, cursor: 'pointer', outline: 'none', fontWeight: s.lang === id ? 700 : 400, color: '#211d18' }}>{name}</DropdownMenu.Item>
-              ))}
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
-        <button onClick={async () => { try { await exportPDF(s, m, s.pdfMode); } catch (e) { notifyError(e); } }} style={{ ...hb, border: 'none', fontWeight: 700, background: '#9a5b1f', color: '#fff', flex: 'none' }}><IconFileTypePdf size={15} />{t('Exportar PDF')}</button>
-        <button onClick={() => openExternal(REPO_URL)} title={t('Basado en OpenBox3D')} style={{ ...hb, flex: 'none' }}><IconBrandGithub size={15} /></button>
+        <Tooltip.Provider delayDuration={250}>
+          <ToolBtn label={(okAll ? t('Validación de estructura correcta') : t('Avisos en capas de diseño: {n}', { n: warnN })) + ' · ' + t('Cortes') + ' ' + g.cutN + ' · ' + t('Pliegues') + ' ' + g.creaseN} style={{ color: okAll ? '#8fc79e' : '#f0b070' }}>
+            {okAll ? <IconCircleCheck size={17} /> : <IconAlertTriangle size={17} />}
+          </ToolBtn>
+          <ToolBtn label={t('Importar')} onClick={importProject}><IconFolderOpen size={17} /></ToolBtn>
+          <ToolBtn label={t('Guardar')} onClick={exportProject}><IconDeviceFloppy size={17} /></ToolBtn>
+          <ToolBtn label={t('Volver a la caja de ejemplo incluida')} onClick={resetPreset}><IconRestore size={17} /></ToolBtn>
+          <ToolBtn label={t('Módulos IA')} onClick={() => setAiOpen(true)}><IconSparkles size={17} /></ToolBtn>
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild><button aria-label={t('Idioma')} className="hbtn" style={{ gap: 5, padding: '0 9px' }}><IconLanguage size={16} /><span style={{ fontSize: 12, fontWeight: 700 }}>{s.lang.toUpperCase()}</span></button></DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content sideOffset={6} align="end" style={{ background: '#fdfcf7', border: '1px solid #ded5c4', borderRadius: 8, padding: 4, boxShadow: '0 8px 24px rgba(33,29,24,0.18)', zIndex: 50 }}>
+                {LANGS.map(([id, name]) => (
+                  <DropdownMenu.Item key={id} onSelect={() => setLang(id)} style={{ padding: '6px 12px', fontSize: 13, borderRadius: 5, cursor: 'pointer', outline: 'none', fontWeight: s.lang === id ? 700 : 400, color: '#211d18' }}>{name}</DropdownMenu.Item>
+                ))}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+          <ToolBtn label={t('Exportar PDF')} primary onClick={async () => { try { await exportPDF(s, m, s.pdfMode); } catch (e) { notifyError(e); } }}><IconFileTypePdf size={17} /><span style={{ fontWeight: 700 }}>PDF</span></ToolBtn>
+          <ToolBtn label={t('Ayuda')} onClick={() => setHelpOpen(true)}><IconHelpCircle size={17} /></ToolBtn>
+          <ToolBtn label={t('CatBox Tool en GitHub')} onClick={() => openExternal(CATBOX_REPO)}><IconBrandGithub size={17} /></ToolBtn>
+        </Tooltip.Provider>
       </div>
 
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
@@ -119,6 +136,7 @@ export function App() {
       </div>
       <DialogHost />
       <AIModulesDialog open={aiOpen} onClose={() => setAiOpen(false)} />
+      <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 }

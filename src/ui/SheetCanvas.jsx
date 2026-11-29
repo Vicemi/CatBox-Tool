@@ -94,6 +94,16 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
     const k2 = Math.min((r.width - 2 * pad) / w, (r.height - 2 * pad) / h);
     store.set({ k: k2, tx: (r.width - k2 * w) / 2 - k2 * bb[0], ty: (r.height - k2 * h) / 2 - k2 * bb[1] });
   };
+  // Zoom de los botones +/−: mantiene fijo el centro del lienzo (no el origen), para acercarse a lo que se está viendo.
+  const zoomBy = factor => {
+    const el = elRef.current;
+    const r = el ? el.getBoundingClientRect() : { width: 600, height: 400 };
+    store.set(st => {
+      const k2 = Math.min(40, Math.max(0.05, st.k * factor)), rf = k2 / st.k;
+      const cx = r.width / 2, cy = r.height / 2;
+      return { k: k2, tx: cx - (cx - st.tx) * rf, ty: cy - (cy - st.ty) * rf };
+    });
+  };
   // 挂载 / 几何变化时适配（用户未手动平移过）；fitNonce 强制适配
   useEffect(() => { const raf = requestAnimationFrame(() => { if (!userMoved.current) fit(); }); return () => cancelAnimationFrame(raf); }, [g]);
   useEffect(() => {
@@ -112,11 +122,40 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
       e.preventDefault();
       const r = el.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
       const st = store.get();
-      const f = Math.exp(-e.deltaY * 0.0016), k2 = Math.min(40, Math.max(0.05, st.k * f)), rf = k2 / st.k;
+      // ctrlKey = pellizco de trackpad (más sensible); rueda normal con paso suave.
+      const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : 0.0016)), k2 = Math.min(40, Math.max(0.05, st.k * f)), rf = k2 / st.k;
       store.set({ k: k2, tx: mx - (mx - st.tx) * rf, ty: my - (my - st.ty) * rf });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+  // Pellizco táctil (dos dedos) para ampliar/reducir en pantallas táctiles y trackpads.
+  useEffect(() => {
+    const el = elRef.current; if (!el) return;
+    let pts = null;
+    const onTouchStart = e => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        pts = [{ x: e.touches[0].clientX, y: e.touches[0].clientY }, { x: e.touches[1].clientX, y: e.touches[1].clientY }];
+      } else pts = null;
+    };
+    const onTouchMove = e => {
+      if (e.touches.length !== 2 || !pts) return;
+      e.preventDefault();
+      const a = { x: e.touches[0].clientX, y: e.touches[0].clientY }, b = { x: e.touches[1].clientX, y: e.touches[1].clientY };
+      const d0 = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const d1 = Math.hypot(a.x - b.x, a.y - b.y);
+      if (d0 < 1) return;
+      const r = el.getBoundingClientRect(), mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+      const st = store.get(), k2 = Math.min(40, Math.max(0.05, st.k * (d1 / d0))), rf = k2 / st.k;
+      store.set({ k: k2, tx: mx - (mx - st.tx) * rf, ty: my - (my - st.ty) * rf });
+      pts = [a, b];
+    };
+    const onTouchEnd = () => { pts = null; };
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd);
+    return () => { el.removeEventListener('touchstart', onTouchStart); el.removeEventListener('touchmove', onTouchMove); el.removeEventListener('touchend', onTouchEnd); };
   }, []);
   useEffect(() => {
     const el = elRef.current; if (!el) return;
@@ -689,9 +728,9 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
         </>)}
       </div>
       <div style={{ position: 'absolute', right: 12, bottom: 12, display: 'flex', gap: 4, background: 'rgba(250,247,240,0.92)', border: '1px solid #ded5c4', borderRadius: 6, padding: 4 }}>
-        <button onClick={() => store.set(st => ({ k: Math.max(0.05, st.k / 1.25) }))} style={{ width: 26, height: 26, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 15, color: '#5c554a', borderRadius: 4 }}>−</button>
+        <button onClick={() => zoomBy(1 / 1.25)} style={{ width: 26, height: 26, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 15, color: '#5c554a', borderRadius: 4 }}>−</button>
         <div style={{ minWidth: 44, display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: "'JetBrains Mono',monospace", fontSize: 11, color: '#5c554a' }}>{zoomPct}</div>
-        <button onClick={() => store.set(st => ({ k: Math.min(40, st.k * 1.25) }))} style={{ width: 26, height: 26, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 15, color: '#5c554a', borderRadius: 4 }}>+</button>
+        <button onClick={() => zoomBy(1.25)} style={{ width: 26, height: 26, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 15, color: '#5c554a', borderRadius: 4 }}>+</button>
         <button onClick={() => setRulers(v => !v)} title={t('Reglas (arrastra desde una regla para crear una guía)')} style={{ height: 26, padding: '0 6px', border: 'none', cursor: 'pointer', fontSize: 11, borderRadius: 4, background: rulers ? '#9a5b1f' : 'transparent', color: rulers ? '#fff' : '#5c554a' }}>{t('Reglas')}</button>
         <button onClick={() => setGrid(v => !v)} title={t('Cuadrícula')} style={{ height: 26, padding: '0 6px', border: 'none', cursor: 'pointer', fontSize: 11, borderRadius: 4, background: grid ? '#9a5b1f' : 'transparent', color: grid ? '#fff' : '#5c554a' }}>{t('Rejilla')}</button>
         {guides.length > 0 && <button onClick={() => setGuides([])} title={t('Borrar todas las guías')} style={{ height: 26, padding: '0 6px', border: 'none', cursor: 'pointer', fontSize: 11, borderRadius: 4, background: 'transparent', color: '#14a6c8' }}>{t('Guías') + ' ✕'}</button>}

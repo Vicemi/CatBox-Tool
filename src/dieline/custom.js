@@ -152,6 +152,8 @@ export function normalizeCustom(raw) {
       angle: clamp(num(p.angle, 90), 0, 360),
       sign: p.sign === 1 ? 1 : p.sign === -1 ? -1 : undefined,
       zOff: clamp(num(p.zOff, 0), -5, 5),
+      rest: p.rest === true || undefined, // 3D: la caja termina apoyada sobre esta cara
+      step: p.step >= 1 ? Math.round(clamp(num(p.step, 0), 1, 20)) : undefined, // paso de plegado en 3D (vacío = automático)
       shift: clamp(num(p.shift, 0), -2000, 2000),
       align: ['start', 'center', 'end'].includes(p.align) ? p.align : 'center',
       role: p.role === 'hero' ? 'hero' : 'design',
@@ -532,9 +534,17 @@ export function genCustom(ctx, state, t) {
   // salvo que la cara pida otra (punteado, corte = pieza separada, o sin línea). `fold` alimenta las marcas
   // de sentido en el plano: V = valle (sentido de la pieza), M = monte (sentido invertido).
   const emit = (kind, pts, meta) => { if (kind === 'crease') ctx.crease(pts, meta); else if (kind === 'perf') ctx.perf(pts); else if (kind === 'cut') ctx.cut(pts); };
+  // Mismo signo efectivo que el motor 3D: si la cara no define sign, hereda el de su madre.
+  // Así la marca V/M del plano coincide con el plegado real (antes el plano mostraba V y la caja plegaba M).
+  const effSign = n => {
+    if (n.sign != null) return n.sign;
+    let cur = n;
+    while (cur && cur.parent) { cur = lay.byId.get(cur.parent); if (cur && cur.sign != null) return cur.sign; }
+    return -1;
+  };
   for (const n of nodes) {
     if (!n.parent) continue;
-    emit(n.hingeType || 'crease', [mapLocal(n, 0, 0), mapLocal(n, n.w, 0)], { panelId: n.id, fold: (n.sign == null ? -1 : n.sign) === -1 ? 'V' : 'M', angle: n.angle == null ? 90 : n.angle });
+    emit(n.hingeType || 'crease', [mapLocal(n, 0, 0), mapLocal(n, n.w, 0)], { panelId: n.id, fold: effSign(n) === -1 ? 'V' : 'M', angle: n.angle == null ? 90 : n.angle });
   }
 
   // Pliegues internos declarados por la cara (p. ej. base de pestaña de una solapa envolvente)
@@ -677,8 +687,11 @@ export function cutoutLocal(s) {
   return out;
 }
 
-function nodeTree(n, lay) {
-  const kids = (lay.childrenOf[n.id] || []).map(k => nodeTree(k, lay));
+function nodeTree(n, lay, parentSign, parentAngle) {
+  // Una cara hija sin `sign`/`angle` propios debe plegarse como su madre: si no,
+  // hereda el sign global (-1) y gira en sentido opuesto al resto del net (bug de lengüetas).
+  const signHere = n.sign != null ? n.sign : (n.parent ? parentSign : undefined);
+  const kids = (lay.childrenOf[n.id] || []).map(k => nodeTree(k, lay, signHere, n.angle != null ? n.angle : parentAngle));
   // Agujeros y ranuras con ancho se ven como huecos reales en 3D (misma silueta que el troquel).
   const holes = [...(n.slits || []), ...(lay.c.lines || []).filter(l => l.panelId === n.id && (l.kind === 'slot' || l.kind === 'hole'))]
     .map(cutoutLocal).filter(Boolean);
@@ -692,9 +705,11 @@ function nodeTree(n, lay) {
     surface: 'outside',
     up: 'top',
     attach: undefined, // el rectángulo UV ya está orientado como el plano 2D
-    sign: n.parent ? n.sign : undefined,
+    sign: n.parent ? signHere : undefined,
     // Las pestañas laterales se pliegan pegadas a la pared: sin separación quedan coplanares y parpadean (z-fighting).
     zOff: n.zOff || (n.shape === 'side-tab' ? -0.9 : 0),
+    step: n.parent ? n.step : undefined,
+    rest: n.rest || undefined,
     align: n.parent ? n.align : 'center',
     edgeOffset: n.parent && !n.hinge ? n.edgeOffset : undefined,
     hinge: n.hinge || undefined,
@@ -1323,6 +1338,40 @@ export function duplicateNetPanel(custom, id) {
     zOff: 0
   };
   return normalizeCustom({ ...c, panels: [...c.panels, copy] });
+}
+
+/** Espeja una cara en horizontal (intercambiar izquierda/derecha de la lengüeta). */
+export function mirrorNetPanel(custom, id) {
+  const c = normalizeCustom(custom);
+  const p = c.panels.find(x => x.id === id);
+  if (!p) return c;
+  const r3 = v => Math.round(v * 1000) / 1000;
+  if (p.shape === 'poly' && Array.isArray(p.pts) && p.pts.length >= 3) {
+    const pts = p.pts.map(q => [r3(p.w - q[0]), r3(q[1])]);
+    pts.reverse(); // conserva el sentido de giro del polígono
+    const R = p.ptsR ? p.ptsR.slice().reverse() : undefined;
+    const B = p.ptsB ? p.ptsB.slice().reverse() : undefined;
+    return updateNetPanel(c, id, { pts, ...(R ? { ptsR: R } : {}), ...(B ? { ptsB: B } : {}) });
+  }
+  // Formas con nombre: intercambiar los parámetros izquierdo/derecho.
+  return updateNetPanel(c, id, { roundL: p.roundR, roundR: p.roundL, miterL: p.miterR, miterR: p.miterL });
+}
+
+/** Mueve una cara a un borde libre de otra cara (o la vuelve pieza independiente con parentId null). */
+export function moveNetPanelToEdge(custom, id, parentId, edge) {
+  const c = normalizeCustom(custom);
+  const p = c.panels.find(x => x.id === id);
+  if (!p) return c;
+  if (parentId == null) return updateNetPanel(c, id, { parent: null, edge: 'far' });
+  if (parentId === id) return c;
+  // Evita ciclos: la nueva madre no puede ser la propia cara ni un descendiente suyo.
+  let cur = c.panels.find(x => x.id === parentId);
+  while (cur && cur.parent) { if (cur.parent === id) return c; cur = c.panels.find(x => x.id === cur.parent); }
+  const parent = c.panels.find(x => x.id === parentId);
+  if (!parent) return c;
+  const pe = panelEdgeList(parent).find(e => e.id === edge);
+  const edgeLen = pe ? pe.len : (edge === 'far' || edge === 'near') ? parent.w : parent.h;
+  return updateNetPanel(c, id, { parent: parentId, edge, w: edgeLen, role: 'design', align: 'center', shift: 0 });
 }
 
 export function updateNetPanel(custom, id, patch) {

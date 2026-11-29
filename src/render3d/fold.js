@@ -124,6 +124,7 @@ export class Folder {
   constructor(T, sbb, innerUV) {
     this.T = T; this.sbb = sbb; this.innerUV = innerUV || [0.0002, 0.9998];
     this.hasEmb = false; // 由 engine 在 build 前设置：压纹面板高细分
+    this.autoTabAngle = true; // interpreter solapas pequeñas en bisagras inclinadas (se puede desactivar en diagnósticos)
   }
   edgeFrame(lx, ly, edge) {
     if (edge === 'far') return { px: 0, py: ly, rz: 0, len: lx };
@@ -175,6 +176,7 @@ export class Folder {
       this._holes = null;
       rootMesh.userData.panel = { panelId: spec.panelId, role: spec.role, surface: spec.surface, up: spec.up, heroRegion: spec.heroRegion };
       parentGroup.add(rootMesh);
+      if (spec.rest) pc.restFg = parentGroup;
       for (const kid of (spec.kids || [])) this.buildNode(parentGroup, spec, kid, 1, pc, rz);
       return;
     }
@@ -200,15 +202,46 @@ export class Folder {
     const mesh = this.panelMesh(spec.shape || 'rect', len, spec.out, rz, flipWithPiece(rz, spec.attach), spec.uv, spec.pts, spec.uvFace, spec.uvAffine);
     mesh.userData.panel = { panelId: spec.panelId, role: spec.role, surface: spec.surface, up: spec.up, heroRegion: spec.heroRegion };
     this._shapeN = null; this._holes = null;
+    const rawAngle = spec.angle == null ? 90 : spec.angle;
+    // El simulador interpreta la intención de la solapa, no solo el número guardado.
+    // Una solapa pequeña unida a una bisagra poligonal (borde inclinado) con el ángulo
+    // por defecto 90° gira hacia abajo / de lado y se sale de la caja. Físicamente debe
+    // doblarse 180° contra su cara madre. Solo se corrige ese caso concreto; los ángulos
+    // escritos a mano (p. ej. 135° en el pinwheel) se respetan.
+    const hingeLen = spec.hinge && Number.isFinite(spec.hinge.len) ? spec.hinge.len : 0;
+    const effAngle = this.autoTabAngle && hingeLen > 0 && spec.out < hingeLen * 0.5 && Math.abs(rawAngle - 90) < 1 ? 180 : rawAngle;
     // 纸层堆叠：副翼类面板沿法向内缩，消除合盖后的共面 z-fighting
     const zoff = { glue: -1.05, dust: -0.62, ear: -0.62, tuck: -0.55 }[spec.shape] || 0;
     if (zoff) mesh.position.z = zoff * this._t;
     if (spec.zOff) mesh.position.z += spec.zOff;
+    if (effAngle !== rawAngle) mesh.position.z -= 0.5 * this._t; // solapa 180°: separarla hacia el interior de la cara madre
     fg.add(mesh);
     parentGroup.add(g);
-    this.nodes.push({ fg, depth, panelId: spec.panelId, angle: deg(spec.angle == null ? 90 : spec.angle), sign: spec.sign == null ? pc.sign : spec.sign });
+    if (spec.rest) pc.restFg = fg;
+    this.nodes.push({ fg, depth, step: spec.step || 0, panelId: spec.panelId, angle: deg(effAngle), sign: spec.sign == null ? pc.sign : spec.sign });
     const dims = { lx: len, ly: spec.out };
     for (const kid of (spec.kids || [])) this.buildNode(fg, dims, kid, depth + 1, pc, rz);
+  }
+
+  // Pose final de la cara de apoyo: con todo plegado, giro que lleva su normal exterior hacia abajo y altura que la deja en el suelo.
+  _restPose(pc) {
+    const T = this.T, pv = pc.pivot, saved = this.nodes.map(n => n.fg.rotation.x), pos = pv.position.clone(), q0 = pv.quaternion.clone(), pgy = pc.pg.position.y;
+    for (const n of this.nodes) n.fg.rotation.x = n.sign * n.angle;
+    pv.position.set(0, 0, 0); pc.pg.position.y = 0; pv.quaternion.identity(); pv.updateMatrixWorld(true);
+    const inv = new T.Matrix4().copy(pv.matrixWorld).invert();
+    const m = new T.Matrix4().multiplyMatrices(inv, pc.restFg.matrixWorld);
+    const nrm = new T.Vector3(0, 0, 1).transformDirection(m), at = new T.Vector3().setFromMatrixPosition(m);
+    // Centro de masa aproximado (centros de las caras): la caja de contorno no sirve si la pieza está inclinada.
+    const mid = new T.Vector3(); let cnt = 0;
+    pv.traverse(o => { if (o.isMesh) { mid.add(new T.Box3().setFromObject(o).getCenter(new T.Vector3())); cnt++; } });
+    mid.multiplyScalar(1 / Math.max(1, cnt)).applyMatrix4(inv);
+    if (nrm.dot(at.sub(mid)) < 0) nrm.negate(); // la normal hacia fuera de la caja
+    pc.restQ = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), pc.rotY || 0)
+      .multiply(new T.Quaternion().setFromUnitVectors(nrm, new T.Vector3(0, -1, 0)));
+    pv.quaternion.copy(pc.restQ); pv.updateMatrixWorld(true);
+    pc.restDy = 0.5 - new T.Box3().setFromObject(pv, true).min.y; // suelo a 0,5 como el resto de piezas
+    this.nodes.forEach((n, i) => { n.fg.rotation.x = saved[i]; });
+    pv.position.copy(pos); pv.quaternion.copy(q0); pc.pg.position.y = pgy; pv.updateMatrixWorld(true);
   }
 
   build(pieces, t, faceMat, coreMat) {
@@ -223,7 +256,7 @@ export class Folder {
       // Custom nets come in 2D (y-down) coordinates: without this reflection the folded box is the
       // mirror image of the printed net and every face shows its art mirrored.
       if (pc.mirror) pg.scale.x = -1;
-      pc.pg = pg;
+      pc.pg = pg; pc.restFg = null; pc.restQ = null;
       const pv = new T.Group();
       pv.position.set(pc.off[0] + (pc.xOff || 0), pc.yOff || 0, pc.off[1] + (pc.zOff || 0));
       pv.rotation.y = pc.rotY || 0;
@@ -247,8 +280,10 @@ export class Folder {
     const flipWin = hasAsm ? [0.7, 0.85] : [0.85, 1];
     const kFlip = ss(clamp((k - flipWin[0]) / (flipWin[1] - flipWin[0]), 0, 1));
     const D = this.maxDepth || 1;
+    // Caras con paso de plegado (1, 2, …): pliegan después del resto, una tras otra; las demás, por profundidad.
+    const M = Math.max(0, ...this.nodes.map(n => n.step)), slot = 1 / (M + 1);
     for (const n of this.nodes) {
-      const kd = clamp(kF * D - (D - n.depth), 0, 1);
+      const kd = n.step ? clamp((kF - n.step * slot) / slot, 0, 1) : clamp((M ? clamp(kF / slot, 0, 1) : kF) * D - (D - n.depth), 0, 1);
       // Apertura manual por cara (0 = según el plegado global, 100 = totalmente abierta/plana)
       const open = clamp(((this.panelOpen || {})[n.panelId] || 0) / 100, 0, 1);
       const e = kd * kd * (3 - 2 * kd) * (1 - open);
@@ -278,6 +313,13 @@ export class Folder {
       if (pc.stand) {
         const kS2 = ss(clamp((k - 0.85) / 0.15, 0, 1));
         pv.rotation.x = Math.PI / 2 * kS2;
+      }
+      if (pc.restFg) {
+        // Cara de apoyo: al final la caja gira hasta dejar esa cara en el suelo.
+        if (!pc.restQ) this._restPose(pc);
+        const kR = ss(clamp((k - 0.8) / 0.2, 0, 1));
+        pv.quaternion.slerp(pc.restQ, kR);
+        pv.position.y += (pc.restDy - pc.pg.position.y - pv.position.y) * kR;
       }
       if (!pc.asm || kA <= 0) continue;
       const { L, W, H, t } = this._dims;

@@ -127,6 +127,12 @@ export function DesignCanvas({ g, onImageDrop }) {
     const st = store.get(), k2 = Math.min(40, Math.max(0.05, st.k * f)), rf = k2 / st.k;
     store.set({ k: k2, tx: mx - (mx - st.tx) * rf, ty: my - (my - st.ty) * rf });
   };
+  // Zoom de los botones +/−: centrado en el lienzo, no en el origen.
+  const zoomBy = f => {
+    const el = elRef.current;
+    const r = el ? el.getBoundingClientRect() : { width: 600, height: 400 };
+    zoomAt(r.width / 2, r.height / 2, f);
+  };
   useEffect(() => { const raf = requestAnimationFrame(() => { if (!userMoved.current) fit(); }); return () => cancelAnimationFrame(raf); }, [g]);
   useEffect(() => {
     if (s.fitNonce > 0) {
@@ -702,9 +708,9 @@ export function DesignCanvas({ g, onImageDrop }) {
         <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 12, height: 8, background: 'rgba(33,29,24,0.12)', border: '1px solid rgba(33,29,24,0.35)', display: 'inline-block', borderRadius: 2 }} />{t('Relieve')}</span>
       </div>
       <div style={{ position: 'absolute', right: 12, bottom: 12, display: 'flex', gap: 4, background: 'rgba(250,247,240,0.92)', border: '1px solid #ded5c4', borderRadius: 6, padding: 4 }}>
-        <button onClick={() => store.set(st => ({ k: Math.max(0.05, st.k / 1.25) }))} aria-label={t('Alejar')} style={{ width: 26, height: 26, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 15, color: '#5c554a', borderRadius: 4 }}>−</button>
+        <button onClick={() => zoomBy(1 / 1.25)} aria-label={t('Alejar')} style={{ width: 26, height: 26, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 15, color: '#5c554a', borderRadius: 4 }}>−</button>
         <div style={{ minWidth: 44, display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: MONO, fontSize: 11, color: '#5c554a' }}>{zoomPct}</div>
-        <button onClick={() => store.set(st => ({ k: Math.min(40, st.k * 1.25) }))} aria-label={t('Acercar')} style={{ width: 26, height: 26, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 15, color: '#5c554a', borderRadius: 4 }}>+</button>
+        <button onClick={() => zoomBy(1.25)} aria-label={t('Acercar')} style={{ width: 26, height: 26, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 15, color: '#5c554a', borderRadius: 4 }}>+</button>
         <button onClick={() => setRulers(v => !v)} title={t('Reglas (arrastra desde una regla para crear una guía)')} style={{ height: 26, padding: '0 6px', border: 'none', cursor: 'pointer', fontSize: 11, borderRadius: 4, background: rulers ? '#9a5b1f' : 'transparent', color: rulers ? '#fff' : '#5c554a' }}>{t('Reglas')}</button>
         <button onClick={() => setGrid(v => !v)} title={t('Cuadrícula')} style={{ height: 26, padding: '0 6px', border: 'none', cursor: 'pointer', fontSize: 11, borderRadius: 4, background: grid ? '#9a5b1f' : 'transparent', color: grid ? '#fff' : '#5c554a' }}>{t('Rejilla')}</button>
         {guides.length > 0 && <button onClick={() => setGuides([])} title={t('Borrar todas las guías')} style={{ height: 26, padding: '0 6px', border: 'none', cursor: 'pointer', fontSize: 11, borderRadius: 4, background: 'transparent', color: '#14a6c8' }}>{t('Guías') + ' ✕'}</button>}

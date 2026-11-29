@@ -6,7 +6,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import {
   IconScissors, IconFold, IconSeparator, IconCopy, IconTrash, IconUnlink, IconFocusCentered, IconStar,
-  IconArrowBarUp, IconArrowBarDown, IconArrowBarLeft, IconArrowBarRight, IconLock, IconWand, IconLineDashed, IconPlus, IconCircle, IconVector
+  IconArrowBarUp, IconArrowBarDown, IconArrowBarLeft, IconArrowBarRight, IconLock, IconWand, IconLineDashed, IconPlus, IconCircle, IconVector,
+  IconFlipHorizontal, IconArrowsMove
 } from '@tabler/icons-react';
 import { store, useStore } from '../state/store.js';
 import { useT } from '../i18n/index.js';
@@ -15,7 +16,7 @@ import {
   normalizeCustom, customLayout, applyCustomPreset, CUSTOM_PRESETS,
   WALL_IDS, WALL_NAMES, BUILD_OPTIONS, LID_WALL_OPTIONS,
   toNetCustom, templateToNet, applyNetPreset, NET_PRESETS, EDGE_OPTIONS, LOCK_TYPES,
-  addNetPanel, updateNetPanel, deleteNetPanel, duplicateNetPanel, edgeFree, addLock,
+  addNetPanel, updateNetPanel, deleteNetPanel, duplicateNetPanel, mirrorNetPanel, moveNetPanelToEdge, edgeFree, addLock,
   mapLocal, addNetLine, updateNetLine, deleteNetLine, wrapCustom,
   panelEdgeList, BUILDER_SHAPES, attachShape, startFromShape, toFreeForm, editVertex,
   panelSideList, setEdgeType, setEdgeBulge, setVertexRadius, isCurved, linePts, lineMid, ctrlThrough
@@ -415,6 +416,18 @@ export function DesignerView() {
     const added = nextCustom.panels[nextCustom.panels.length - 1];
     setNetSel(added ? added.id : netPanel.id);
   };
+  const clipRef = useRef(null); // cara copiada (Ctrl+C / Ctrl+V)
+  const opsRef = useRef({});     // operaciones de cara para los atajos de teclado
+  const mirrorPanel = () => { if (netPanel) patchCustom(cc => mirrorNetPanel(cc, netPanel.id)); };
+  const moveToEdge = (parentId, edge) => { if (netPanel) patchCustom(cc => moveNetPanelToEdge(cc, netPanel.id, parentId, edge), { fitNonce: s.fitNonce + 1 }); };
+  const pastePanel = () => {
+    const src = clipRef.current;
+    if (!src) { notify(t('No hay ninguna cara copiada.')); return; }
+    const id = 'p' + Date.now().toString(36);
+    const copy = { ...src, id, name: (src.name || t('Cara')) + ' copia', parent: null, edge: 'far', role: 'design', align: 'center', zOff: 0 };
+    patchCustom(cc => normalizeCustom({ ...cc, panels: [...cc.panels, copy] }), { fitNonce: s.fitNonce + 1 });
+    setNetSel(id);
+  };
   const shiftPanel = (id, shift) => patchCustom(cc => updateNetPanel(cc, id, { shift: Math.round(shift * 100) / 100 }));
   const addLine = kind => {
     if (!netPanel) return;
@@ -520,8 +533,23 @@ export function DesignerView() {
       const tag = (document.activeElement || {}).tagName;
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       if (e.key === 'Escape') { setSelLine(null); setArmed(null); return; }
-      if ((e.metaKey || e.ctrlKey) && /^[zZ]$/.test(e.key)) { e.preventDefault(); if (e.shiftKey) store.redo(); else store.undo(); return; }
-      if ((e.metaKey || e.ctrlKey) && /^[yY]$/.test(e.key)) { e.preventDefault(); store.redo(); return; }
+      const mod = e.metaKey || e.ctrlKey;
+      const low = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      if (mod) {
+        if (low === 'z') { e.preventDefault(); if (e.shiftKey) store.redo(); else store.undo(); return; }
+        if (low === 'y') { e.preventDefault(); store.redo(); return; }
+        if (low === 'd') { e.preventDefault(); if (opsRef.current.netPanel) opsRef.current.duplicatePanel(); return; }
+        if (low === 'c') { e.preventDefault(); if (opsRef.current.netPanel) clipRef.current = { ...opsRef.current.netPanel }; return; }
+        if (low === 'v') { e.preventDefault(); opsRef.current.pastePanel(); return; }
+        if (e.key === '0') { e.preventDefault(); store.set(st => ({ fitNonce: st.fitNonce + 1 })); return; }
+        if (e.key === '=' || e.key === '+' || e.key === '-') {
+          e.preventDefault();
+          const f = e.key === '-' ? 1 / 1.25 : 1.25;
+          store.set(st => { const k2 = Math.min(40, Math.max(0.05, st.k * f)), rf = k2 / st.k, cx = window.innerWidth / 2, cy = window.innerHeight / 2; return { k: k2, tx: cx - (cx - st.tx) * rf, ty: cy - (cy - st.ty) * rf }; });
+          return;
+        }
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') { if (opsRef.current.netPanel && !opsRef.current.noDelete) { e.preventDefault(); opsRef.current.removePanel(opsRef.current.netPanel.id); } return; }
       const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
       if (!dir) return;
       e.preventDefault();
@@ -608,6 +636,7 @@ export function DesignerView() {
   );
   const nameOf = (list, id) => t((list.find(o => o.id === id) || {}).name || '');
   const noDelete = !netPanel || (lay.roots.length === 1 && !netPanel.parent);
+  opsRef.current = { netPanel, noDelete, duplicatePanel, removePanel, mirrorPanel, pastePanel };
 
   return (<>
     <div style={{ width: 286, flex: 'none', background: '#faf7f0', borderRight: '1px solid #ded5c4', overflowY: 'auto' }}>
@@ -963,10 +992,23 @@ export function DesignerView() {
               <Tool icon={IconStar} tip={t('Marcar como cara principal')} onClick={() => setPanel({ role: 'hero' })} active={netPanel.role === 'hero'} color="#C9A227" />
               <Tool icon={IconUnlink} tip={t('Hacer pieza independiente')} onClick={makeIndependent} disabled={!netPanel.parent} />
               <Tool icon={IconCopy} tip={t('Duplicar cara')} onClick={duplicatePanel} />
+              <Tool icon={IconFlipHorizontal} tip={t('Espejar lengüeta')} onClick={mirrorPanel} />
               <Tool icon={IconTrash} tip={t('Eliminar cara')} onClick={() => removePanel(netPanel.id)} disabled={noDelete} color="#c0492b" />
             </div>
           </Tooltip.Provider>
           <input aria-label={t('Nombre de cara')} value={netPanel.name} onChange={e => setPanel({ name: e.target.value })} style={{ ...inputSt, fontFamily: 'inherit', marginBottom: 8 }} />
+          <div style={{ display: 'flex', gap: 5, alignItems: 'center', marginBottom: 8 }}>
+            <IconArrowsMove size={14} color="#8a8071" style={{ flex: 'none' }} />
+            <select value="" aria-label={t('Mover a otra cara')} onChange={e => { const v = e.target.value; if (v === 'root') moveToEdge(null, 'far'); else { const [pid, ed] = v.split('|'); if (pid && ed) moveToEdge(pid, ed); } }} style={{ ...selectSt, flex: 1, minWidth: 0 }}>
+              <option value="">{t('Mover a otra cara…')}</option>
+              {edgeTargets.filter(tg => tg.panelId !== netPanel.id).map(tg => {
+                const tpn = c.panels.find(p => p.id === tg.panelId);
+                const en = ['far', 'near', 'xmin', 'xmax'].includes(tg.edge) ? { far: t('Borde exterior'), near: t('Borde inferior'), xmin: t('Borde izquierdo'), xmax: t('Borde derecho') }[tg.edge] : t('Lado {n}', { n: parseInt(tg.edge.slice(1)) + 1 });
+                return <option key={tg.key} value={tg.panelId + '|' + tg.edge}>{(tpn ? tpn.name : tg.panelId) + ' · ' + en + ' · ' + fmtMm(tg.len)}</option>;
+              })}
+              {netPanel.parent && <option value="root">{t('Hacer pieza independiente')}</option>}
+            </select>
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7, marginBottom: 8 }}>
             <CmField label={t('Ancho bisagra')} mm={netPanelNode ? netPanelNode.w : netPanel.w} min={2} max={3000} step={0.01} onChange={v => setPanel({ w: v, fit: undefined })} />
             <CmField label={t('Profundidad')} mm={netPanel.h} min={2} max={3000} step={0.01} onChange={v => setPanel({ h: v })} />
@@ -1013,18 +1055,25 @@ export function DesignerView() {
           )}
           {netPanel.parent && (() => {
             // Plegado: sentido (V = valle, como el resto de la pieza; M = monte, al revés) y ángulo respecto de la madre.
-            const rev = (netPanel.sign == null ? -1 : netPanel.sign) === 1, ang = netPanel.angle == null ? 90 : netPanel.angle;
+            const rev = (() => { let v = netPanel.sign, cur = netPanel; while (v == null && cur && cur.parent) { cur = c.panels.find(p => p.id === cur.parent); v = cur && cur.sign; } return v === 1; })(), ang = netPanel.angle == null ? 90 : netPanel.angle;
             return (
               <div style={{ background: '#f0ebe0', border: '1px solid #e2dac9', borderRadius: 6, padding: 8, marginBottom: 8 }}>
                 <div style={{ ...lbl, display: 'flex', justifyContent: 'space-between' }}><span>{t('Plegado en 3D')}</span><b style={{ color: '#9a5b1f', fontFamily: "'JetBrains Mono',monospace" }}>{rev ? 'M' : 'V'} {Math.round(ang)}°</b></div>
                 <div style={{ display: 'flex', gap: 5, marginBottom: 6 }}>
                   {[[false, t('Hacia dentro (valle)')], [true, t('Hacia fuera (monte)')]].map(([r, lb]) => (
-                    <button key={lb} onClick={() => setPanel({ sign: r ? 1 : undefined })} aria-pressed={rev === r} style={{ ...btnSt, flex: 1, padding: '5px 2px', fontSize: 10.5, background: rev === r ? '#211d18' : '#fff', color: rev === r ? '#fff' : '#3d3830' }}>{lb}</button>
+                    <button key={lb} onClick={() => setPanel({ sign: r ? 1 : -1 })} aria-pressed={rev === r} style={{ ...btnSt, flex: 1, padding: '5px 2px', fontSize: 10.5, background: rev === r ? '#211d18' : '#fff', color: rev === r ? '#fff' : '#3d3830' }}>{lb}</button>
                   ))}
                 </div>
                 <input type="range" min="0" max="180" step="1" value={ang} aria-label={t('Ángulo de plegado °')} onChange={e => setPanel({ angle: +e.target.value })} style={{ width: '100%', accentColor: '#9a5b1f' }} />
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6,1fr)', gap: 3, marginTop: 4 }}>
                   {[0, 45, 90, 120, 135, 180].map(v => <button key={v} onClick={() => setPanel({ angle: v })} style={{ ...btnSt, padding: '3px 0', fontSize: 10, background: ang === v ? '#f7efe2' : '#fff', borderColor: ang === v ? '#9a5b1f' : '#d8d0c2' }}>{v}°</button>)}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
+                  <span style={{ ...lbl, marginBottom: 0, flex: 1 }}>{t('Orden de plegado')}</span>
+                  <select value={netPanel.step || 0} aria-label={t('Orden de plegado')} onChange={e => setPanel({ step: +e.target.value || undefined })} style={{ ...selectSt, width: 110 }}>
+                    <option value={0}>{t('Automático')}</option>
+                    {Array.from({ length: 12 }, (_, i) => <option key={i} value={i + 1}>{t('Paso {n}', { n: i + 1 })}</option>)}
+                  </select>
                 </div>
                 <div style={{ fontSize: 10, color: '#a59a85', marginTop: 5, lineHeight: 1.5 }}>{t('El ángulo es respecto de la cara madre. Usa la vista 3D y el regulador de plegado para comprobarlo; en el plano cada bisagra muestra V/M y su ángulo.')}</div>
               </div>
@@ -1033,6 +1082,11 @@ export function DesignerView() {
           <div style={{ marginBottom: 8 }}>
             <MmField label={t('Separación de capa (3D)')} mm={netPanel.zOff || 0} min={-5} max={5} step={0.05} onChange={v => setPanel({ zOff: v })} />
             <div style={{ fontSize: 10, color: '#a59a85', marginTop: 3 }}>{t('Si dos caras plegadas parpadean en 3D, sepáralas 0,2–1 mm (negativo = hacia dentro).')}</div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 11, color: '#3d3830', cursor: 'pointer' }}>
+              <input type="checkbox" checked={!!netPanel.rest} style={{ accentColor: '#9a5b1f' }}
+                onChange={e => { const on = e.target.checked; patchCustom(cc => ({ ...cc, panels: cc.panels.map(p => ({ ...p, rest: p.id === netPanel.id ? (on || undefined) : undefined })) })); }} />
+              {t('Apoyar la caja sobre esta cara en 3D')}
+            </label>
           </div>
           {netPanel.parent && (
             <div style={{ marginBottom: 8 }}>
