@@ -214,13 +214,74 @@ export class Folder {
     const zoff = { glue: -1.05, dust: -0.62, ear: -0.62, tuck: -0.55 }[spec.shape] || 0;
     if (zoff) mesh.position.z = zoff * this._t;
     if (spec.zOff) mesh.position.z += spec.zOff;
+    mesh.userData.z0 = mesh.position.z;
     if (effAngle !== rawAngle) mesh.position.z -= 0.5 * this._t; // solapa 180°: separarla hacia el interior de la cara madre
     fg.add(mesh);
     parentGroup.add(g);
     if (spec.rest) pc.restFg = fg;
-    this.nodes.push({ fg, depth, step: spec.step || 0, panelId: spec.panelId, angle: deg(effAngle), sign: spec.sign == null ? pc.sign : spec.sign });
+    const smallTab = hingeLen > 0 && spec.out < hingeLen * 0.5 && Math.abs(rawAngle - 90) < 1; // solo bisagras poligonales (redes libres)
+    const node = { fg, mesh, len, depth, step: spec.step || 0, panelId: spec.panelId, angle: deg(effAngle), sign: spec.sign == null ? pc.sign : spec.sign,
+      parent: this._parentNode || null, snap: spec.snap === true || spec.tab === true || (this.autoTabAngle && smallTab), tab: spec.tab === true || smallTab };
+    this.nodes.push(node);
     const dims = { lx: len, ly: spec.out };
+    const prevParent = this._parentNode; this._parentNode = node;
     for (const kid of (spec.kids || [])) this.buildNode(fg, dims, kid, depth + 1, pc, rz);
+    this._parentNode = prevParent;
+  }
+
+  // Solapas «ajustables»: si su bisagra cae sobre el plano de otra cara (caja plegada), se busca el ángulo que la deja
+  // apoyada en esa cara por dentro (p. ej. solapas inferiores sobre la base, pestaña de pegado contra la cara vecina).
+  _snapTabs(root) {
+    const T = this.T, targets = this.nodes.filter(n => n.snap);
+    if (!targets.length) return;
+    const saved = this.nodes.map(n => n.fg.rotation.x);
+    for (const n of this.nodes) n.fg.rotation.x = n.sign * n.angle;
+    root.updateMatrixWorld(true);
+    const meshes = []; root.traverse(o => { if (o.isMesh && o.userData.panel) meshes.push(o); });
+    const box = new T.Box3(); meshes.forEach(m => box.expandByObject(m)); const mid = box.getCenter(new T.Vector3());
+    const under = (n, a) => { for (let p = n; p; p = p.parent) if (p === a) return true; return false; };
+    const ctr = o => new T.Box3().setFromObject(o, true).getCenter(new T.Vector3());
+    for (const n of targets) { // ya en orden padre → hijo (orden de construcción)
+      root.updateMatrixWorld(true);
+      const H0 = n.fg.localToWorld(new T.Vector3(0, 0, 0)), H1 = n.fg.localToWorld(new T.Vector3(n.len, 0, 0)), H = H0.clone().add(H1).multiplyScalar(0.5);
+      let best = null;
+      for (const m of meshes) {
+        const owner = this.nodes.find(q => q.mesh === m);
+        // Fuera: ella misma, su madre (la raíz no tiene nodo), sus hijas y otras solapas.
+        if (m === n.mesh || (owner ? owner.tab || owner === n.parent || under(owner, n) : !n.parent)) continue;
+        const nrm = new T.Vector3(0, 0, 1).transformDirection(m.matrixWorld), P0 = new T.Vector3().setFromMatrixPosition(m.matrixWorld);
+        const d0 = Math.abs(nrm.dot(H0.clone().sub(P0))), d1 = Math.abs(nrm.dot(H1.clone().sub(P0)));
+        const mb = new T.Box3().setFromObject(m, true).expandByScalar(2);
+        if (d0 < 1.5 && d1 < 1.5 && mb.containsPoint(H) && (!best || d0 + d1 < best.d)) best = { m, nrm, P0, d: d0 + d1, C: ctr(m) };
+      }
+      if (!best) continue;
+      // Barrido del ángulo: centro de la solapa sobre el plano y hacia el centro de la cara destino.
+      const score = a => {
+        n.fg.rotation.x = a; n.fg.updateMatrixWorld(true); n.mesh.updateMatrixWorld(true);
+        const P = ctr(n.mesh);
+        return P.clone().sub(H).dot(best.C.clone().sub(H)) > 0 ? Math.abs(best.nrm.dot(P.sub(best.P0))) : Infinity;
+      };
+      let a0 = 0, s0 = Infinity;
+      for (let a = -179; a <= 180; a += 1) { const s = score(deg(a)); if (s < s0) { s0 = s; a0 = a; } }
+      for (let a = a0 - 1; a <= a0 + 1; a += 0.05) { const s = score(deg(a)); if (s < s0) { s0 = s; a0 = a; } }
+      if (!Number.isFinite(s0)) { n.fg.rotation.x = n.sign * n.angle; continue; }
+      // Un pelo hacia el interior de la caja para que no se funda con la cara (z-fighting).
+      const lift = Math.atan2(this._t * 1.2, Math.max(1, n.mesh.geometry.boundingBox ? n.mesh.geometry.boundingBox.max.y : 10)) * 180 / Math.PI;
+      const near = a => { score(deg(a)); return ctr(n.mesh).distanceTo(mid); };
+      const af = near(a0 + lift) < near(a0 - lift) ? a0 + lift : a0 - lift;
+      n.sign = af < 0 ? -1 : 1; n.angle = deg(Math.abs(af)); n.snapped = true;
+      n.fg.rotation.x = n.sign * n.angle;
+      n.mesh.position.z = n.mesh.userData.z0; // sin el desplazamiento de la regla 180°
+      // Hijas a 90° de una solapa apoyada (cejas, ganchos): atraviesan la cara por su ranura, hacia fuera de la caja.
+      // shortcut: no comprueba que haya ranura debajo; si hiciera falta, cruzar la bisagra con los slots de la cara destino.
+      for (const k of this.nodes) {
+        if (k.parent !== n || k.snap || Math.abs(k.angle - deg(90)) > 1e-3) continue;
+        const far = s => { k.fg.rotation.x = s * k.angle; root.updateMatrixWorld(true); return ctr(k.mesh).distanceTo(mid); };
+        k.sign = far(1) > far(-1) ? 1 : -1; k.fg.rotation.x = k.sign * k.angle;
+      }
+    }
+    root.updateMatrixWorld(true);
+    this.nodes.forEach((n, i) => { n.fg.rotation.x = saved[i]; });
   }
 
   // Pose final de la cara de apoyo: con todo plegado, giro que lleva su normal exterior hacia abajo y altura que la deja en el suelo.
@@ -265,6 +326,7 @@ export class Folder {
       root.add(pv);
     }
     this.maxDepth = Math.max(1, ...this.nodes.map(n => n.depth));
+    this._snapTabs(root);
     return root;
   }
 
