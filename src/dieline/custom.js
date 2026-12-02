@@ -153,6 +153,7 @@ export function normalizeCustom(raw) {
       sign: p.sign === 1 ? 1 : p.sign === -1 ? -1 : undefined,
       zOff: clamp(num(p.zOff, 0), -5, 5),
       rest: p.rest === true || undefined, // 3D: la caja termina apoyada sobre esta cara
+      tab: p.tab === true || undefined, // marcada como lengüeta (se mete por dentro)
       step: p.step >= 1 ? Math.round(clamp(num(p.step, 0), 1, 20)) : undefined, // paso de plegado en 3D (vacío = automático)
       shift: clamp(num(p.shift, 0), -2000, 2000),
       align: ['start', 'center', 'end'].includes(p.align) ? p.align : 'center',
@@ -180,7 +181,7 @@ export function normalizeCustom(raw) {
   const lines = (Array.isArray(r.lines) ? r.lines : []).filter(l => l && l.panelId && [l.x1, l.y1, l.x2, l.y2].every(Number.isFinite)).map((l, i) => ({
     id: String(l.id || ('l' + i)),
     panelId: String(l.panelId),
-    kind: ['cut', 'crease', 'perf', 'slot', 'hole'].includes(l.kind) ? l.kind : 'cut',
+    kind: ['cut', 'crease', 'perf', 'slot', 'hole', 'none'].includes(l.kind) ? l.kind : 'cut',
     x1: +l.x1, y1: +l.y1, x2: +l.x2, y2: +l.y2,
     w: clamp(num(l.w, l.kind === 'slot' ? 1.2 : l.kind === 'hole' ? 10 : 0), 0, l.kind === 'hole' ? 2000 : 20),
     round: l.round === true || undefined, // ranura con extremos redondeados
@@ -621,7 +622,7 @@ export function genCustom(ctx, state, t) {
   // Líneas libres añadidas con las herramientas de la red.
   for (const l of (lay.c.lines || [])) {
     const n = lay.byId.get(l.panelId);
-    if (!n) continue;
+    if (!n || l.kind === 'none') continue; // quitada: se guarda para recuperarla, pero no se exporta
     if (l.kind === 'slot') drawSlot(n, l);
     else if (l.kind === 'hole') { const loc = cutoutLocal(l); if (loc) ctx.cut([...loc, loc[0]].map(p => mapLocal(n, p[0], p[1]))); }
     else { const pts = linePts(l).map(p => mapLocal(n, p[0], p[1])); if (l.kind === 'crease') ctx.crease(pts); else if (l.kind === 'perf') ctx.perf(pts); else ctx.cut(pts); }
@@ -710,6 +711,7 @@ function nodeTree(n, lay, parentSign, parentAngle) {
     zOff: n.zOff || (n.shape === 'side-tab' ? -0.9 : 0),
     step: n.parent ? n.step : undefined,
     rest: n.rest || undefined,
+    tab: n.tab || undefined,
     align: n.parent ? n.align : 'center',
     edgeOffset: n.parent && !n.hinge ? n.edgeOffset : undefined,
     hinge: n.hinge || undefined,
@@ -1198,6 +1200,58 @@ export function editVertex(custom, id, op, i, pt) {
   return updateNetPanel(c, id, patch);
 }
 
+// Punto del plano → coordenadas locales de una cara del layout (ejes ortonormales).
+export const worldToLocal = (node, p) => {
+  const dx = p[0] - node.O[0], dy = p[1] - node.O[1];
+  return [dx * node.ex[0] + dy * node.ex[1], dx * node.ey[0] + dy * node.ey[1]];
+};
+
+/**
+ * Lengüeta dibujada a mano: `worldPts` son los clics en el plano (≥3). El primero y el último se proyectan
+ * sobre el borde `edge` de `parentId` (extremos de la bisagra, así un lado puede quedar más corto) y el resto
+ * son los vértices de la silueta. Crea una hija `poly` con `tab: true`; pts en su marco local (bisagra (0,0)→(w,0), cuerpo +y).
+ */
+export function drawTab(custom, state, parentId, edge, worldPts) {
+  const c = normalizeCustom(custom);
+  const parent = c.panels.find(p => p.id === parentId);
+  const pe = parent && panelEdgeList(parent).find(e => e.id === edge);
+  if (c.mode !== 'net' || !pe || !Array.isArray(worldPts) || worldPts.length < 3 || !edgeFree(c, parentId, edge)) return c;
+  const W = pe.len, id = nextPanelId(c), rev = edge === 'near' || edge === 'xmax'; // en estos bordes x local crece al revés
+  const base = { id, name: 'Lengüeta ' + (c.panels.length + 1), parent: parentId, edge, w: W, h: 10, shape: 'rect', corner: 0, angle: 90, role: 'design', tab: true, align: 'start' };
+  const withKid = makeLayout({ ...state, custom: { ...c, panels: [...c.panels, base] } }, 0);
+  const node = withKid.byId.get(id), now = withKid.byId.get(parentId), was = makeLayout({ ...state, custom: c }, 0).byId.get(parentId);
+  if (!node || !now || !was) return c;
+  // Añadir la hija puede desplazar toda la pieza en el plano: los clics (hechos sobre el plano anterior) se trasladan igual.
+  const L = worldPts.map(q => worldToLocal(node, [q[0] + now.O[0] - was.O[0], q[1] + now.O[1] - was.O[1]]));
+  if (L[0][0] < L[L.length - 1][0]) L.reverse(); // bisagra de x=w a x=0: la silueta rodea el cuerpo en el sentido de las demás formas
+  const xb = clamp(L[0][0], 0, W), xa = clamp(L[L.length - 1][0], 0, W), w = xb - xa, r3 = v => Math.round(v * 1000) / 1000;
+  if (w < 1) return c;
+  const inner = L.slice(1, -1).map(q => [r3(q[0] - xa), r3(Math.max(0.01, q[1]))]);
+  const pts = [[0, 0], [r3(w), 0], ...inner];
+  return normalizeCustom({ ...c, panels: [...c.panels, { ...base, w: r3(w), h: Math.max(2, ...pts.map(q => q[1])), shape: 'poly', pts, shift: r3(rev ? W - xb : xa) }] });
+}
+
+// Largos de los dos lados de una lengüeta rectangular o trapecio [x=0, x=w]; null si es otra silueta.
+export function tabSides(p, wNow) {
+  if (!p || !p.parent) return null;
+  if (p.shape === 'rect') return [p.h, p.h];
+  const q = p.pts, w = wNow > 0 ? wNow : p.w, e = 1e-3;
+  if (p.shape === 'poly' && q && q.length === 4 && Math.abs(q[0][0]) < e && Math.abs(q[0][1]) < e && Math.abs(q[1][0] - w) < e && Math.abs(q[1][1]) < e
+    && Math.abs(q[2][0] - w) < e && Math.abs(q[3][0]) < e) return [q[3][1], q[2][1]];
+  return null;
+}
+
+/** Convierte una lengüeta rectangular en trapecio con lados de largo distinto (izq. = x=0, der. = x=w). */
+export function setTabSides(custom, id, left, right, wNow) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
+  if (!p || !tabSides(p, wNow)) return c;
+  const w = wNow > 0 ? wNow : p.w, L = clamp(num(left, p.h), 1, 3000), R = clamp(num(right, p.h), 1, 3000);
+  return updateNetPanel(c, id, {
+    shape: 'poly', pts: [[0, 0], [w, 0], [w, R], [0, L]], w, h: Math.max(L, R), fit: undefined, corner: 0,
+    miterL: undefined, miterR: undefined, roundL: undefined, roundR: undefined, ptsR: undefined, ptsB: undefined
+  });
+}
+
 /** Radio de redondeo de un vértice (forma libre). */
 export function setVertexRadius(custom, id, i, r) {
   const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
@@ -1306,7 +1360,7 @@ export function addNetLine(custom, panelId, kind = 'cut') {
   const p = c.panels.find(x => x.id === panelId);
   if (!p) return c;
   const line = {
-    id: nextLineId(c), panelId, kind: ['cut', 'crease', 'perf', 'slot', 'hole'].includes(kind) ? kind : 'cut',
+    id: nextLineId(c), panelId, kind: ['cut', 'crease', 'perf', 'slot', 'hole', 'none'].includes(kind) ? kind : 'cut',
     x1: kind === 'hole' ? p.w * 0.5 : p.w * 0.25, y1: p.h * 0.5, x2: kind === 'hole' ? p.w * 0.5 : p.w * 0.75, y2: p.h * 0.5,
     w: kind === 'slot' ? 1.2 : kind === 'hole' ? Math.max(2, Math.round(Math.min(p.w, p.h) * 0.25)) : 0
   };

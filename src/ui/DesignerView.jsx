@@ -19,7 +19,8 @@ import {
   addNetPanel, updateNetPanel, deleteNetPanel, duplicateNetPanel, mirrorNetPanel, moveNetPanelToEdge, edgeFree, addLock,
   mapLocal, addNetLine, updateNetLine, deleteNetLine, wrapCustom,
   panelEdgeList, BUILDER_SHAPES, attachShape, startFromShape, toFreeForm, editVertex,
-  panelSideList, setEdgeType, setEdgeBulge, setVertexRadius, isCurved, linePts, lineMid, ctrlThrough
+  panelSideList, setEdgeType, setEdgeBulge, setVertexRadius, isCurved, linePts, lineMid, ctrlThrough,
+  drawTab, tabSides, setTabSides
 } from '../dieline/custom.js';
 import { SHAPE_OPTIONS, FLAP_SHAPES, shapePath, shapePoints } from '../dieline/shapes.js';
 import { preflightOf, LEVEL_DOT } from '../dieline/checks.js';
@@ -129,6 +130,8 @@ export function DesignerView() {
   const [addEdge, setAddEdge] = useState('far');
   const [addShape, setAddShape] = useState('wall');
   const [selLine, setSelLine] = useState(null);
+  const [selLineKey, setSelLineKey] = useState(null); // línea elegida en el plano (bisagra, borde o línea libre)
+  const [tabDraw, setTabDraw] = useState(null);  // borde (de la cara elegida) donde se dibuja una lengüeta a mano
   const [armed, setArmed] = useState(null);        // forma de la paleta armada como herramienta (clic en un borde)
   const [palShape, setPalShape] = useState('flap'); // forma que ponen los botones «+»
   const [hoverSide, setHoverSide] = useState(null);
@@ -345,14 +348,33 @@ export function DesignerView() {
     ...(netPanel.slits || []).map((q, i) => ({ key: 'slit:' + i, src: 'slit', kind: 'slot', i, w: q.w, round: q.round, q: isCurved(q) ? [q.qx, q.qy] : null, p: [[q.x1, q.y1], [q.x2, q.y2]] })),
     ...(netPanel.folds || []).map((q, i) => ({ key: 'fold:' + i, src: 'fold', kind: 'crease', i, p: q }))
   ] : [];
+  const typeName = kind => t((LINE_OPTS.find(o => o.id === kind) || LINE_OPTS[0]).name);
+  const lineLabel = it => it.kind === 'slot' ? t('Ranura') : it.kind === 'hole' ? t('Agujero circular') : typeName(it.kind);
   // Líneas del plano: extremos, la curva muestreada (si tiene punto de control) y el tirador del centro para curvarla.
   const lineObj = it => ({ x1: it.p[0][0], y1: it.p[0][1], x2: it.p[1][0], y2: it.p[1][1], ...(it.q ? { qx: it.q[0], qy: it.q[1] } : {}) });
   const lineWorld = netPanelNode ? lineItems.map(it => ({
-    id: it.key, kind: it.kind, r: it.kind === 'hole' ? (it.w || 0) / 2 : undefined, w: it.w, round: it.round,
+    id: it.key, kind: it.kind, label: lineLabel(it), r: it.kind === 'hole' ? (it.w || 0) / 2 : undefined, w: it.w, round: it.round,
     pts: [mapLocal(netPanelNode, ...it.p[0]), mapLocal(netPanelNode, ...it.p[1])],
     curve: it.q ? linePts(lineObj(it)).map(p => mapLocal(netPanelNode, ...p)) : null,
     mid: it.src !== 'fold' && it.kind !== 'hole' ? mapLocal(netPanelNode, ...lineMid(lineObj(it))) : null
   })) : [];
+  // Bisagras y bordes de cada cara como objetivo de clic: la bisagra va la última para ganar al borde que la solapa.
+  const lineTargets = isNet ? c.panels.flatMap(p => {
+    const node = lay.byId.get(p.id);
+    if (!node) return [];
+    const edges = panelSideList({ ...p, w: node.w, h: node.h }).map(sd => ({
+      id: p.id + '|' + sd.key, panelId: p.id, key: sd.key, kind: sd.type,
+      pts: [mapLocal(node, ...sd.a), mapLocal(node, ...sd.b)],
+      label: t(sd.name, { n: sd.nameN }) + ' · ' + typeName(sd.type)
+    }));
+    if (!p.parent) return edges;
+    const kindH = p.hingeType || 'crease';
+    return [...edges, {
+      id: p.id + '|hinge', panelId: p.id, key: 'hinge', kind: kindH,
+      pts: [mapLocal(node, 0, 0), mapLocal(node, node.w, 0)],
+      label: t('Bisagra de {name}', { name: t(p.name) }) + ' · ' + typeName(kindH)
+    }];
+  }) : [];
   // Forma libre: vértices editables en el plano (arrastrar, «+» en el centro de un lado para insertar, doble clic para borrar).
   const vertexEdit = isNet && netPanel && netPanel.shape === 'poly' && netPanel.pts && netPanelNode ? {
     id: netPanel.id,
@@ -386,6 +408,21 @@ export function DesignerView() {
   useEffect(() => {
     if (freeEdges.length && !freeEdges.some(e => e.id === addEdge)) setAddEdge(freeEdges[0].id);
   }, [netSel, s.custom]);
+  useEffect(() => { setTabDraw(null); }, [netSel]);
+  // «Dibujar lengüeta»: los clics del plano se convierten en una hija de forma libre unida al borde elegido.
+  const tabTarget = isNet && tabDraw && netPanel ? edgeTargets.find(tg => tg.key === netPanel.id + '|' + tabDraw) : null;
+  const drawTool = tabTarget ? {
+    a: tabTarget.a, b: tabTarget.b,
+    onCancel: () => setTabDraw(null),
+    onFinish: pts => {
+      const next = drawTab(c, s, netPanel.id, tabDraw, pts);
+      if (next.panels.length === c.panels.length) { notify(t('La lengüeta necesita al menos 3 clics: dos junto al borde (los extremos de la bisagra) y uno fuera.')); return; }
+      patchCustom(() => next);
+      setNetSel(next.panels[next.panels.length - 1].id);
+      setTabDraw(null);
+    }
+  } : null;
+  const tabS = netPanel && netPanel.parent ? tabSides(netPanel, netPanelNode && netPanelNode.w) : null;
 
   const addChild = edgeArg => {
     if (!netPanel) return;
@@ -476,7 +513,7 @@ export function DesignerView() {
   const onLineDrag = ev => {
     const it = lineItems.find(x => x.key === ev.id), node = netPanelNode;
     if (!it || !node) return;
-    if (ev.phase === 'start') { lineOrig.current = it.p.map(q => q.slice()); lineOrigQ.current = it.q ? it.q.slice() : null; setSelLine(ev.id); return; }
+    if (ev.phase === 'start') { lineOrig.current = it.p.map(q => q.slice()); lineOrigQ.current = it.q ? it.q.slice() : null; setSelLine(ev.id); setSelLineKey(ev.id); return; }
     const o = lineOrig.current; if (!o) return;
     const lp = localOf(node, ev.pt);
     if (ev.index === 'mid') {
@@ -517,12 +554,53 @@ export function DesignerView() {
     }
   };
   const delItem = it => {
-    setSelLine(null);
+    setSelLine(null); setSelLineKey(null);
     patchCustom(cc => it.src === 'line' ? deleteNetLine(cc, it.id)
       : normalizeCustom({ ...cc, panels: cc.panels.map(p => p.id !== netPanel.id ? p : it.src === 'slit' ? { ...p, slits: p.slits.filter((_, i) => i !== it.i) } : { ...p, folds: p.folds.filter((_, i) => i !== it.i) }) }));
   };
+  // Clic en una línea del plano: la elige y muestra la barra flotante de tipo.
+  const onLinePick = l => {
+    setSelLineKey(l.id);
+    if (l.panelId) setNetSel(l.panelId);
+    else {
+      const it = lineItems.find(x => x.key === l.id);
+      if (it) setSelLine(it.key);
+    }
+  };
+  // Quitar (Supr/Retroceso): 'none' en bisagras y bordes; borrar las líneas añadidas a mano.
+  const removeLine = key => {
+    const it = lineItems.find(x => x.key === key);
+    if (it) { delItem(it); return; }
+    const tg = lineTargets.find(x => x.id === key);
+    if (!tg) return;
+    setSelLineKey(null);
+    patchCustom(cc => setEdgeType(cc, tg.panelId, tg.key, 'none'));
+  };
+  // Barra flotante: reutiliza setEdgeType para bisagras/bordes y updateNetLine para las líneas libres.
+  const setLineType = (key, kind) => {
+    const it = lineItems.find(x => x.key === key);
+    if (it) {
+      if (it.src === 'line') { patchCustom(cc => updateNetLine(cc, it.id, { kind })); return; }
+      if (kind === 'none') { delItem(it); return; }
+      // Ranura o pliegue de la cara → línea libre editable con el mismo trazado.
+      const next = addNetLine(c, netPanel.id, kind);
+      const added = next.lines[next.lines.length - 1];
+      const withPts = updateNetLine(next, added.id, { x1: it.p[0][0], y1: it.p[0][1], x2: it.p[1][0], y2: it.p[1][1], w: it.w || 0, round: it.round,
+        ...(it.q ? { qx: it.q[0], qy: it.q[1] } : {}) });
+      patchCustom(() => normalizeCustom({ ...withPts, panels: withPts.panels.map(p => p.id !== netPanel.id ? p
+        : it.src === 'slit' ? { ...p, slits: p.slits.filter((_, i) => i !== it.i) } : { ...p, folds: p.folds.filter((_, i) => i !== it.i) }) }));
+      setSelLine(added.id); setSelLineKey(added.id);
+      return;
+    }
+    const tg = lineTargets.find(x => x.id === key);
+    if (tg) patchCustom(cc => setEdgeType(cc, tg.panelId, tg.key, kind));
+  };
   const nudgeRef = useRef(null);
   nudgeRef.current = nudge;
+  const selLineRef = useRef(null);
+  selLineRef.current = selLine;
+  const selLineKeyRef = useRef(null);
+  selLineKeyRef.current = selLineKey;
   const stepRef = useRef(1);
   stepRef.current = step;
   useEffect(() => setSelLine(null), [netSel]);
@@ -532,7 +610,7 @@ export function DesignerView() {
       if (store.get().view !== 'designer') return;
       const tag = (document.activeElement || {}).tagName;
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-      if (e.key === 'Escape') { setSelLine(null); setArmed(null); return; }
+      if (e.key === 'Escape') { setSelLine(null); setSelLineKey(null); setArmed(null); return; }
       const mod = e.metaKey || e.ctrlKey;
       const low = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       if (mod) {
@@ -549,7 +627,12 @@ export function DesignerView() {
           return;
         }
       }
-      if (e.key === 'Delete' || e.key === 'Backspace') { if (opsRef.current.netPanel && !opsRef.current.noDelete) { e.preventDefault(); opsRef.current.removePanel(opsRef.current.netPanel.id); } return; }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        const lineKey = selLineKeyRef.current || selLineRef.current;
+        if (lineKey) { e.preventDefault(); opsRef.current.removeLine(lineKey); return; }
+        if (opsRef.current.netPanel && !opsRef.current.noDelete) { e.preventDefault(); opsRef.current.removePanel(opsRef.current.netPanel.id); }
+        return;
+      }
       const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
       if (!dir) return;
       e.preventDefault();
@@ -636,7 +719,7 @@ export function DesignerView() {
   );
   const nameOf = (list, id) => t((list.find(o => o.id === id) || {}).name || '');
   const noDelete = !netPanel || (lay.roots.length === 1 && !netPanel.parent);
-  opsRef.current = { netPanel, noDelete, duplicatePanel, removePanel, mirrorPanel, pastePanel };
+  opsRef.current = { netPanel, noDelete, duplicatePanel, removePanel, mirrorPanel, pastePanel, removeLine };
 
   return (<>
     <div style={{ width: 286, flex: 'none', background: '#faf7f0', borderRight: '1px solid #ded5c4', overflowY: 'auto' }}>
@@ -870,9 +953,13 @@ export function DesignerView() {
 
     <SheetCanvas view="structure" g={g}
       highlight={isNet ? netSel : null}
-      onPanelClick={isNet ? (panelId) => setNetSel(panelId) : undefined}
+      onPanelClick={isNet ? (panelId) => { setNetSel(panelId); setSelLine(null); setSelLineKey(null); } : undefined}
       extraLines={isNet ? lineWorld : undefined}
       selLineId={selLine}
+      lineTargets={isNet ? lineTargets : undefined}
+      selLineKey={selLineKey}
+      onLinePick={isNet ? onLinePick : undefined}
+      onLineType={isNet ? setLineType : undefined}
       onLineDrag={isNet ? onLineDrag : undefined}
       panelShiftInfo={isNet ? shiftInfo : undefined}
       onPanelShift={isNet ? shiftPanel : undefined}
@@ -884,6 +971,8 @@ export function DesignerView() {
       onShapeDrop={isNet ? dropShape : undefined}
       refLayer={bref} refEdit={refEdit} onRefChange={setRef}
       vertexEdit={vertexEdit}
+      drawTool={drawTool}
+      tabIds={isNet ? c.panels.filter(p => p.tab).map(p => p.id) : undefined}
       sideHighlight={hoverSide && netPanelNode ? [mapLocal(netPanelNode, ...hoverSide.a), mapLocal(netPanelNode, ...hoverSide.b)] : null} />
 
     <div style={{ width: 344, flex: 'none', background: '#faf7f0', borderLeft: '1px solid #ded5c4', overflowY: 'auto' }}>
@@ -1088,6 +1177,27 @@ export function DesignerView() {
               {t('Apoyar la caja sobre esta cara en 3D')}
             </label>
           </div>
+          <div style={{ background: '#f4eefa', border: '1px solid #e0d3ee', borderRadius: 6, padding: 8, marginBottom: 8 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#3d3830', cursor: 'pointer' }}>
+              <input type="checkbox" checked={!!netPanel.tab} style={{ accentColor: '#7a3fb0' }} onChange={e => setPanel({ tab: e.target.checked || undefined })} />
+              {t('Es lengüeta (se mete por dentro)')}
+            </label>
+            <div style={{ ...lbl, marginTop: 8 }}>{t('Dibujar lengüeta')}</div>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <select value={tabDraw || (freeEdges.some(e => e.id === addEdge) ? addEdge : '')} aria-label={t('Borde de la lengüeta')} disabled={!!tabDraw || !freeEdges.length} onChange={e => setAddEdge(e.target.value)} style={{ ...selectSt, flex: 1, minWidth: 0 }}>
+                {freeEdges.map(o => <option key={o.id} value={o.id}>{edgeLabel(o)}</option>)}
+              </select>
+              <button disabled={!tabDraw && !freeEdges.length} onClick={() => setTabDraw(tabDraw ? null : (freeEdges.some(e => e.id === addEdge) ? addEdge : freeEdges[0].id))}
+                style={{ ...btnSt, padding: '5px 8px', fontSize: 10.5, background: tabDraw ? '#7a3fb0' : '#fff', color: tabDraw ? '#fff' : '#3d3830', opacity: !tabDraw && !freeEdges.length ? 0.4 : 1 }}>{tabDraw ? t('Cancelar dibujo') : t('Dibujar')}</button>
+            </div>
+            <div style={{ fontSize: 10, color: '#a59a85', marginTop: 4, lineHeight: 1.5 }}>{t('Haz clic en el plano, fuera del borde elegido: cada clic añade un vértice (0,5 mm; Mayús = ángulos de 15°). El primero y el último se proyectan sobre el borde, así un lado puede quedar más corto. Intro o doble clic termina, Retroceso borra el último, Esc cancela.')}</div>
+            {tabS && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7, marginTop: 8 }}>
+                <MmField label={t('Largo lado izquierdo')} mm={tabS[0]} min={1} max={3000} step={0.1} onChange={v => patchCustom(cc => setTabSides(cc, netPanel.id, v, tabS[1], netPanelNode && netPanelNode.w))} />
+                <MmField label={t('Largo lado derecho')} mm={tabS[1]} min={1} max={3000} step={0.1} onChange={v => patchCustom(cc => setTabSides(cc, netPanel.id, tabS[0], v, netPanelNode && netPanelNode.w))} />
+              </div>
+            )}
+          </div>
           {netPanel.parent && (
             <div style={{ marginBottom: 8 }}>
               <MmField label={t('Mover en el borde')} mm={netPanel.shift || 0} min={-1000} max={1000} step={0.1} onChange={v => setPanel({ shift: v })} />
@@ -1123,6 +1233,7 @@ export function DesignerView() {
           <div style={{ ...hint, marginBottom: 8 }}>{netPanel.shape === 'poly'
             ? t('Cada lado puede ser corte, pliegue, punteado o no llevar línea, curvarse hacia fuera o hacia dentro, y cada esquina tener su propio radio.')
             : t('Cada lado puede ser corte, pliegue, punteado o no llevar línea. Para curvar lados o redondear una sola esquina, pasa la cara a forma libre (botón de vértices).')}</div>
+          <div style={{ ...hint, marginBottom: 8 }}>{t('Haz clic en una línea del plano para elegir su tipo; Supr la quita. Las líneas quitadas se ven punteadas y no se exportan.')}</div>
 
           <div style={{ fontSize: 10.5, color: '#8a8071', marginBottom: 8 }}>
             {netPanel.parent
@@ -1135,9 +1246,9 @@ export function DesignerView() {
           {lineItems.length > 0 && (
             <div style={{ display: 'grid', gap: 4, marginBottom: 7 }}>
               {lineItems.map(it => (
-                <div key={it.key} onClick={() => setSelLine(it.key === selLine ? null : it.key)} style={{ display: 'flex', alignItems: 'center', gap: 6, background: selLine === it.key ? '#e8f0fc' : '#fff', border: '1px solid ' + (selLine === it.key ? '#1c6ee0' : '#e7e0d4'), borderRadius: 4, padding: '4px 6px', cursor: 'pointer' }}>
-                  <span style={{ width: 7, height: 7, borderRadius: 99, flex: 'none', background: it.kind === 'crease' ? '#2E7D46' : it.kind === 'slot' ? '#9a5b1f' : '#C8102E', outline: it.kind === 'perf' ? '1px dashed #C8102E' : undefined, outlineOffset: 1 }} />
-                  <span style={{ flex: 1, fontSize: 10.5, color: '#5c554a' }}>{it.kind === 'slot' ? t('Ranura') : it.kind === 'hole' ? t('Agujero circular') : it.kind === 'crease' ? t('Pliegue') : it.kind === 'perf' ? t('Punteado') : t('Corte')}{it.src === 'line' ? '' : ' ' + t('(de la cara)')}</span>
+                <div key={it.key} onClick={() => { const key = it.key === selLine ? null : it.key; setSelLine(key); setSelLineKey(key); }} style={{ display: 'flex', alignItems: 'center', gap: 6, background: selLine === it.key ? '#e8f0fc' : '#fff', border: '1px solid ' + (selLine === it.key ? '#1c6ee0' : '#e7e0d4'), borderRadius: 4, padding: '4px 6px', cursor: 'pointer' }}>
+                  <span style={{ width: 7, height: 7, borderRadius: 99, flex: 'none', background: it.kind === 'none' ? '#a59a85' : it.kind === 'crease' ? '#2E7D46' : it.kind === 'slot' ? '#9a5b1f' : '#C8102E', outline: it.kind === 'perf' ? '1px dashed #C8102E' : undefined, outlineOffset: 1 }} />
+                  <span style={{ flex: 1, fontSize: 10.5, color: '#5c554a' }}>{it.kind === 'none' ? t('Sin línea') : it.kind === 'slot' ? t('Ranura') : it.kind === 'hole' ? t('Agujero circular') : it.kind === 'crease' ? t('Pliegue') : it.kind === 'perf' ? t('Punteado') : t('Corte')}{it.src === 'line' ? '' : ' ' + t('(de la cara)')}</span>
                   <span onClick={e => { e.stopPropagation(); delItem(it); }} title={t('Eliminar (se puede deshacer con Ctrl+Z)')} style={{ cursor: 'pointer', color: '#c0492b', fontSize: 11 }}>×</span>
                 </div>
               ))}

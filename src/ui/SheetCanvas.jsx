@@ -54,8 +54,10 @@ const segDist = (p, a, b) => {
   const u = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
   return Math.hypot(p[0] - a[0] - u * dx, p[1] - a[1] - u * dy);
 };
+//  · drawTool {a, b, onFinish(worldPts), onCancel()} — «Dibujar lengüeta»: cada clic suma un vértice (0,5 mm; Mayús = 15°), Intro/doble clic termina, Esc cancela
+//  · tabIds [panelId] — caras marcadas como lengüeta (contorno violeta + «L»)
 //  · vertexEdit {pts (mundo), fixed[], onMove(i, pt), onInsert(i, pt), onDelete(i)} — forma libre: vértices editables
-export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanelClick, extraLines, onLineDrag, selLineId, panelShiftInfo, onPanelShift, selFrame, onPanelResize, edgeTargets, armedShape, onEdgePick, onShapeDrop, vertexEdit, sideHighlight, refLayer, refEdit, onRefChange }) {
+export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanelClick, extraLines, onLineDrag, selLineId, lineTargets, selLineKey, onLinePick, onLineType, panelShiftInfo, onPanelShift, selFrame, onPanelResize, edgeTargets, armedShape, onEdgePick, onShapeDrop, vertexEdit, sideHighlight, refLayer, refEdit, onRefChange, drawTool, tabIds }) {
   const s = useStore();
   const t = useT();
   const elRef = useRef(null);
@@ -70,8 +72,34 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [dropPanel, setDropPanel] = useState(null);
   const [hoverEdge, setHoverEdge] = useState(null);   // borde libre bajo el cursor (herramienta armada o arrastre de forma)
+  const [hoverLine, setHoverLine] = useState(null);   // línea editable bajo el cursor (bisagra o borde de cara)
   const [shapeDrag, setShapeDrag] = useState(false);
+  const [drawPts, setDrawPts] = useState([]);    // herramienta «Dibujar lengüeta»: vértices ya puestos (mm)
+  const [drawCur, setDrawCur] = useState(null);   // y punto bajo el cursor
   const k = s.k || 1;
+  // Rejilla de 0,5 mm; con Mayús el segmento se ajusta a múltiplos de 15° respecto del vértice anterior.
+  const snapDraw = (p, shift, prev) => {
+    let q = p;
+    if (shift && prev) { const d = Math.hypot(p[0] - prev[0], p[1] - prev[1]), a = Math.round(Math.atan2(p[1] - prev[1], p[0] - prev[0]) / (Math.PI / 12)) * (Math.PI / 12); q = [prev[0] + d * Math.cos(a), prev[1] + d * Math.sin(a)]; }
+    return [Math.round(q[0] * 2) / 2, Math.round(q[1] * 2) / 2];
+  };
+  const finishDraw = pts => {
+    const P = pts.filter((q, i) => !i || Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) > 0.01); // el doble clic repite el último punto
+    setDrawPts([]); setDrawCur(null);
+    drawTool && drawTool.onFinish(P);
+  };
+  useEffect(() => { if (!drawTool) { setDrawPts([]); setDrawCur(null); } }, [drawTool]);
+  useEffect(() => {
+    if (!drawTool) return;
+    const onKey = e => {
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test((e.target || {}).tagName)) return;
+      if (e.key === 'Escape') { setDrawPts([]); setDrawCur(null); drawTool.onCancel(); }
+      else if (e.key === 'Enter') { e.preventDefault(); finishDraw(drawPts); }
+      else if ((e.key === 'Backspace' || e.key === 'Delete') && drawPts.length) { e.preventDefault(); setDrawPts(pp => pp.slice(0, -1)); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drawTool, drawPts]);
   const nearestEdge = p => {
     let best = null, bd = 14 / (store.get().k || 1);
     for (const tg of (edgeTargets || [])) { const d = segDist(p, tg.a, tg.b); if (d < bd) { bd = d; best = tg; } }
@@ -184,6 +212,7 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
     if (e.button !== 0) return;
     userMoved.current = true;
     e.currentTarget.setPointerCapture(e.pointerId);
+    if (view === 'structure' && drawTool) { setDrawPts(pp => [...pp, snapDraw(mmPt(e), e.shiftKey, pp[pp.length - 1])]); return; }
     if (view === 'structure' && armedShape && onEdgePick) {
       const tg = nearestEdge(mmPt(e));
       if (tg) { onEdgePick(tg); setHoverEdge(null); return; }
@@ -208,6 +237,7 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
   };
   const onPointerMove = e => {
     if (rulers) setCur(mmPt(e));
+    if (drawTool) setDrawCur(snapDraw(mmPt(e), e.shiftKey, drawPts[drawPts.length - 1]));
     if (armedShape && view === 'structure' && !drag.current) { const tg = nearestEdge(mmPt(e)); if ((tg && tg.key) !== (hoverEdge && hoverEdge.key)) setHoverEdge(tg); }
     const d = drag.current; if (!d) return;
     const kk = store.get().k;
@@ -414,6 +444,32 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
     return <g>{els}</g>;
   };
 
+  // —— Red avanzada: bisagras y bordes de cara eligibles con barra flotante ——
+  const linePath = pts => 'M' + pts.map(p => p[0] + ' ' + p[1]).join('L');
+  const renderLineTargets = () => (lineTargets || []).map(l => {
+    const d = linePath(l.pts), on = selLineKey === l.id, hov = hoverLine === l.id;
+    const style = { vectorEffect: 'non-scaling-stroke', pointerEvents: 'none' };
+    return (
+      <g key={'lt' + l.id}>
+        {l.kind === 'none' && !on && <path d={d} fill="none" stroke="#a59a85" strokeWidth={1.4} strokeDasharray="2 3" style={style} />}
+        {hov && !on && <path d={d} fill="none" stroke="#1c6ee0" strokeOpacity={0.55} strokeWidth={3} strokeLinecap="round" style={style} />}
+        {on && <path d={d} fill="none" stroke="#1c6ee0" strokeWidth={3.2} strokeLinecap="round" style={style} />}
+        <path d={d} fill="none" stroke="rgba(0,0,0,0.001)" strokeWidth={12 / k} style={{ cursor: 'pointer' }}
+          onPointerEnter={() => setHoverLine(l.id)} onPointerLeave={() => setHoverLine(null)}
+          onPointerDown={e => { if (e.button !== 0) return; e.stopPropagation(); onLinePick && onLinePick(l); }}><title>{l.label}</title></path>
+        {on && <circle cx={(l.pts[0][0] + l.pts[l.pts.length - 1][0]) / 2} cy={(l.pts[0][1] + l.pts[l.pts.length - 1][1]) / 2} r={3.5 / k} fill="#1c6ee0" stroke="#fff" strokeWidth={1.2 / k} style={style} />}
+      </g>
+    );
+  });
+  const chosenTarget = (lineTargets || []).find(l => l.id === selLineKey) || (extraLines || []).find(l => l.id === selLineKey && l.pts && l.pts.length >= 2);
+  const chosenPts = chosenTarget && (chosenTarget.curve || chosenTarget.pts);
+  const toolbarPos = chosenPts && (() => {
+    const a = chosenPts[0], b = chosenPts[chosenPts.length - 1];
+    return [Math.max(6, Math.min(size.w - 244, s.tx + (a[0] + b[0]) / 2 * k - 110)), Math.max(6, Math.min(size.h - 40, s.ty + (a[1] + b[1]) / 2 * k - 44))];
+  })();
+  const LINE_TOOL = [['cut', 'Corte', '#C8102E'], ['crease', 'Pliegue', '#2E7D46'], ['perf', 'Punteado', '#C8102E'], ['none', 'Quitar', '#5c554a']];
+  const btnTool = { padding: '3px 7px', fontSize: 10.5, border: '1px solid #e2dac9', borderRadius: 4, cursor: 'pointer', whiteSpace: 'nowrap' };
+
   // —— 设计视图：图层 ——
   const renderLayer = l => {
     const b = bboxOf(l);
@@ -500,6 +556,7 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
     <div ref={elRef} aria-label={view === 'design' ? t('Lienzo de diseño: arrastra imágenes a una cara') : undefined} data-testid={view === 'design' ? 'design-drop-canvas' : undefined}
       style={{ flex: 1, position: 'relative', overflow: 'hidden', background: '#e7e0d0', userSelect: 'none', touchAction: 'none' }}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerLeave={onPointerUp}
+      onDoubleClick={drawTool ? () => finishDraw(drawPts) : undefined}
       onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
       <svg width="100%" height="100%" style={{ display: 'block' }}>
         {view === 'design' && (
@@ -549,6 +606,30 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
                 <text x={(hoverEdge.a[0] + hoverEdge.b[0]) / 2} y={(hoverEdge.a[1] + hoverEdge.b[1]) / 2 + 4.5 / k} fontSize={14 / k} textAnchor="middle" fill="#fff" fontWeight={700}>+</text>
               </g>
             )}
+            {(tabIds || []).map(id => {
+              const pn = (g.panels || []).find(q => q.panelId === id);
+              if (!pn) return null;
+              const cx = pn.pts.reduce((a, q) => a + q[0], 0) / pn.pts.length, cy = pn.pts.reduce((a, q) => a + q[1], 0) / pn.pts.length;
+              return (
+                <g key={'tab' + id} style={{ pointerEvents: 'none' }}>
+                  <polygon points={pn.pts.map(q => q[0] + ',' + q[1]).join(' ')} fill="rgba(122,63,176,0.07)" stroke="#7a3fb0" strokeWidth={1.6} strokeDasharray="6 3" style={{ vectorEffect: 'non-scaling-stroke' }} />
+                  <circle cx={cx} cy={cy} r={7 / k} fill="#7a3fb0" />
+                  <text x={cx} y={cy + 3.6 / k} fontSize={10 / k} textAnchor="middle" fill="#fff" fontWeight={700} style={{ userSelect: 'none' }}>L</text>
+                </g>
+              );
+            })}
+            {drawTool && (() => {
+              // Lengüeta en dibujo: el borde elegido, la polilínea con sus vértices y la goma hasta el cursor.
+              const P = drawCur ? [...drawPts, drawCur] : drawPts, str = P.map(q => q[0] + ',' + q[1]).join(' ');
+              return (
+                <g style={{ pointerEvents: 'none' }}>
+                  <line x1={drawTool.a[0]} y1={drawTool.a[1]} x2={drawTool.b[0]} y2={drawTool.b[1]} stroke="#7a3fb0" strokeWidth={6} strokeOpacity={0.5} strokeLinecap="round" style={{ vectorEffect: 'non-scaling-stroke' }} />
+                  {P.length > 1 && <polyline points={str} fill="none" stroke="#7a3fb0" strokeWidth={2} strokeDasharray="5 3" style={{ vectorEffect: 'non-scaling-stroke' }} />}
+                  {drawPts.map((q, i) => <circle key={i} cx={q[0]} cy={q[1]} r={4 / k} fill="#fff" stroke="#7a3fb0" strokeWidth={2 / k} />)}
+                  {drawCur && <text x={drawCur[0] + 8 / k} y={drawCur[1] - 8 / k} fontSize={10 / k} fill="#7a3fb0" style={{ fontFamily: "'JetBrains Mono',monospace" }}>{r1(drawCur[0]) + ', ' + r1(drawCur[1])}</text>}
+                </g>
+              );
+            })()}
             {highlighted && <polygon points={highlighted.pts.map(p => p[0] + ',' + p[1]).join(' ')} fill="rgba(154,91,31,0.16)" stroke="#9a5b1f" strokeWidth={2.4} strokeDasharray="7 3" style={{ vectorEffect: 'non-scaling-stroke', pointerEvents: 'none' }} />}
             {highlighted && onPanelShift && panelShiftInfo && (() => {
               const info = panelShiftInfo(highlight);
@@ -620,16 +701,20 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
               });
             })()}
             {(extraLines || []).map(l => {
-              const col = l.kind === 'crease' ? '#2E7D46' : l.kind === 'slot' ? '#9a5b1f' : '#C8102E';
+              const col = l.kind === 'none' ? '#a59a85' : l.kind === 'crease' ? '#2E7D46' : l.kind === 'slot' ? '#9a5b1f' : '#C8102E';
+              const dash = l.kind === 'none' ? '2 3' : l.kind === 'crease' ? '4 2' : l.kind === 'perf' ? '5 3' : undefined;
               const on = selLineId === l.id, ls = e => startDrag(e, { type: 'line', lineId: l.id, index: 'body', start: mmPt(e) });
+              const pick = () => onLinePick && onLinePick(l);
               if (l.kind === 'hole') {
                 // Agujero circular: se dibuja y arrastra como círculo (su tamaño se cambia con «Diámetro»).
                 const c0 = l.pts[0];
                 return (
                   <g key={l.id}>
                     {on && <circle cx={c0[0]} cy={c0[1]} r={l.r} fill="none" stroke="#1c6ee0" strokeWidth={5} strokeOpacity={0.35} style={{ vectorEffect: 'non-scaling-stroke', pointerEvents: 'none' }} />}
-                    <circle cx={c0[0]} cy={c0[1]} r={l.r} fill="rgba(200,16,46,0.06)" stroke={col} strokeWidth={1.5} style={{ vectorEffect: 'non-scaling-stroke', cursor: onLineDrag ? 'move' : undefined }}
-                      onPointerDown={onLineDrag ? e => { onLineDrag({ phase: 'start', id: l.id }); ls(e); } : undefined} />
+                    {hoverLine === l.id && !on && <circle cx={c0[0]} cy={c0[1]} r={l.r} fill="none" stroke="#1c6ee0" strokeOpacity={0.55} strokeWidth={3} style={{ vectorEffect: 'non-scaling-stroke', pointerEvents: 'none' }} />}
+                    <circle cx={c0[0]} cy={c0[1]} r={l.r} fill="rgba(200,16,46,0.06)" stroke={col} strokeWidth={1.5} strokeDasharray={dash} style={{ vectorEffect: 'non-scaling-stroke', cursor: onLineDrag ? 'pointer' : undefined }}
+                      onPointerEnter={() => setHoverLine(l.id)} onPointerLeave={() => setHoverLine(null)}
+                      onPointerDown={onLineDrag ? e => { pick(); onLineDrag({ phase: 'start', id: l.id }); ls(e); } : undefined}><title>{l.label}</title></circle>
                     <circle cx={c0[0]} cy={c0[1]} r={2.5 / k} fill={col} style={{ pointerEvents: 'none' }} />
                   </g>
                 );
@@ -641,9 +726,10 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
                 <g key={l.id}>
                   {on && <path d={d} fill="none" stroke="#1c6ee0" strokeWidth={5} strokeOpacity={0.35} style={{ vectorEffect: 'non-scaling-stroke', pointerEvents: 'none' }} />}
                   {slotW > 0 && <path d={d} fill="none" stroke={col} strokeOpacity={0.25} strokeWidth={slotW} strokeLinecap={l.round ? 'round' : 'butt'} style={{ pointerEvents: 'none' }} />}
-                  <path d={d} fill="none" stroke={col} strokeWidth={1.5} strokeDasharray={l.kind === 'crease' ? '4 2' : l.kind === 'perf' ? '5 3' : undefined} style={{ vectorEffect: 'non-scaling-stroke', pointerEvents: 'none' }} />
+                  <path d={d} fill="none" stroke={col} strokeWidth={l.kind === 'none' ? 1.2 : 1.5} strokeDasharray={dash} style={{ vectorEffect: 'non-scaling-stroke', pointerEvents: 'none' }} />
+                  {hoverLine === l.id && !on && <path d={d} fill="none" stroke="#1c6ee0" strokeOpacity={0.55} strokeWidth={3} strokeLinecap="round" style={{ vectorEffect: 'non-scaling-stroke', pointerEvents: 'none' }} />}
                   {onLineDrag && <>
-                    <path d={d} fill="none" stroke="rgba(0,0,0,0.001)" strokeWidth={11 / k} style={{ cursor: 'move' }} onPointerDown={e => { onLineDrag({ phase: 'start', id: l.id }); ls(e); }} />
+                    <path d={d} fill="none" stroke="rgba(0,0,0,0.001)" strokeWidth={11 / k} style={{ cursor: 'pointer' }} onPointerEnter={() => setHoverLine(l.id)} onPointerLeave={() => setHoverLine(null)} onPointerDown={e => { pick(); onLineDrag({ phase: 'start', id: l.id }); ls(e); }}><title>{l.label}</title></path>
                     {l.pts.map((p, i) => (
                       <circle key={i} cx={p[0]} cy={p[1]} r={(on ? 7 : 5.5) / k} fill="#fff" stroke={col} strokeWidth={1.8 / k} style={{ cursor: 'crosshair' }}
                         onPointerDown={e => { onLineDrag({ phase: 'start', id: l.id }); startDrag(e, { type: 'line', lineId: l.id, index: i, start: mmPt(e) }); }} />
@@ -660,7 +746,9 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
                 </g>
               );
             })}
+            {lineTargets && renderLineTargets()}
             {refLayer && refEdit && !refLayer.locked && refLayer.visible !== false && (
+
               // Modo «ajustar plantilla»: la referencia queda encima para moverla (arrastrar) y escalarla (esquina).
               <g>
                 <image href={refLayer.src} x={refLayer.x} y={refLayer.y} width={refLayer.w} height={refLayer.h} opacity={Math.max(0.5, refLayer.opacity)} preserveAspectRatio="none" style={{ pointerEvents: 'none' }} />
@@ -718,6 +806,7 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 14, height: 2, background: '#C8102E', display: 'inline-block' }} />{t('Corte')}</span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 14, height: 2, background: '#2E7D46', display: 'inline-block' }} />{t('Pliegue')}</span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 14, height: 0, borderTop: '2px dashed #C8102E', display: 'inline-block' }} />{t('Punteado')}</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 14, height: 0, borderTop: '1px dotted #a59a85', display: 'inline-block' }} />{t('Sin línea')}</span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 14, height: 0, borderTop: '2px dashed #c9a227', display: 'inline-block' }} />{t('Zona segura')}</span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><span style={{ width: 14, height: 6, background: 'rgba(154,91,31,0.25)', display: 'inline-block' }} />{t('Sangrado')}</span>
         </>) : (<>
@@ -736,6 +825,18 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
         {guides.length > 0 && <button onClick={() => setGuides([])} title={t('Borrar todas las guías')} style={{ height: 26, padding: '0 6px', border: 'none', cursor: 'pointer', fontSize: 11, borderRadius: 4, background: 'transparent', color: '#14a6c8' }}>{t('Guías') + ' ✕'}</button>}
         <button onClick={() => { userMoved.current = false; fit(); }} title={t('Ajustar vista')} style={{ width: 26, height: 26, border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 12, color: '#5c554a', borderRadius: 4 }}>⤢</button>
       </div>
+      {chosenTarget && toolbarPos && (
+        <div style={{ position: 'absolute', left: toolbarPos[0], top: toolbarPos[1], display: 'flex', gap: 3, padding: 4, background: '#fffdf8', border: '1px solid #d8d0c2', borderRadius: 7, boxShadow: '0 5px 16px rgba(33,29,24,0.22)', zIndex: 6 }}
+          onPointerDown={e => e.stopPropagation()}>
+          {LINE_TOOL.map(([kind, label, color]) => (
+            <button key={kind} onClick={() => onLineType && onLineType(selLineKey, kind)}
+              title={kind === 'none' ? t('Quitar línea (no se exporta; Supr)') : t(label)}
+              style={{ ...btnTool, background: chosenTarget.kind === kind ? color : '#fff', color: chosenTarget.kind === kind ? '#fff' : '#5c554a', borderColor: chosenTarget.kind === kind ? color : '#e2dac9', fontWeight: chosenTarget.kind === kind ? 700 : 400 }}>
+              {t(label)}
+            </button>
+          ))}
+        </div>
+      )}
       {children}
     </div>
   );
