@@ -89,7 +89,7 @@ export function HelpDialog({ open, onClose }) {
           </div>
 
           <div style={{ padding: '10px 20px 14px', borderTop: '1px solid #e7e0d4', fontSize: 11.5, color: C.mut }}>
-            {CATBOX_NAME} · v0.3.5 · {t('Basado en')} {OPENBOX_NAME} ({OPENBOX_LICENSE})
+            {CATBOX_NAME} · v0.4.0 · {t('Basado en')} {OPENBOX_NAME} ({OPENBOX_LICENSE})
           </div>
         </Dialog.Content>
       </Dialog.Portal>
