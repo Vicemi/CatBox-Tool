@@ -661,11 +661,15 @@ export function SheetCanvas({ view, g, children, onImageDrop, highlight, onPanel
                       </g>
                     );
                   })}
-                  {P.map((p, i) => vertexEdit.fixed[i]
-                    ? <rect key={'v' + i} x={p[0] - 4 / k} y={p[1] - 4 / k} width={8 / k} height={8 / k} fill="#d8d0c2" stroke="#8a8071" strokeWidth={1.2 / k} style={{ pointerEvents: 'none' }} />
-                    : <circle key={'v' + i} cx={p[0]} cy={p[1]} r={6 / k} fill="#fff" stroke="#1d7a75" strokeWidth={2 / k} style={{ cursor: 'move' }}
-                      onDoubleClick={e => { e.stopPropagation(); vertexEdit.onDelete(i); }}
-                      onPointerDown={e => startDrag(e, { type: 'vertex', index: i })}><title>{t('Arrastra el vértice · doble clic para borrarlo · Alt = sin rejilla')}</title></circle>)}
+                  {P.map((p, i) => {
+                    const hi = vertexEdit.highlight === i;
+                    return vertexEdit.fixed[i]
+                      ? <rect key={'v' + i} x={p[0] - (hi ? 6 : 4) / k} y={p[1] - (hi ? 6 : 4) / k} width={(hi ? 12 : 8) / k} height={(hi ? 12 : 8) / k}
+                        fill={hi ? '#e3d1f2' : '#d8d0c2'} stroke={hi ? '#7a3fb0' : '#8a8071'} strokeWidth={(hi ? 2.4 : 1.2) / k} style={{ pointerEvents: 'none' }} />
+                      : <circle key={'v' + i} cx={p[0]} cy={p[1]} r={(hi ? 9 : 6) / k} fill={hi ? '#e3d1f2' : '#fff'} stroke={hi ? '#7a3fb0' : '#1d7a75'} strokeWidth={(hi ? 2.8 : 2) / k} style={{ cursor: 'move' }}
+                        onDoubleClick={e => { e.stopPropagation(); vertexEdit.onDelete(i); }}
+                        onPointerDown={e => startDrag(e, { type: 'vertex', index: i })}><title>{t('Arrastra el vértice · doble clic para borrarlo · Alt = sin rejilla')}</title></circle>;
+                  })}
                 </g>
               );
             })()}

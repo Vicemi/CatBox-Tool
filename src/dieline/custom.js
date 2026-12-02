@@ -1252,6 +1252,125 @@ export function setTabSides(custom, id, left, right, wNow) {
   });
 }
 
+function tabFreeGeom(p, wNow) {
+  if (!p || p.parent == null || p.shape !== 'poly' || !Array.isArray(p.pts) || p.pts.length < 3) return null;
+  const pts = p.pts, n = pts.length;
+  let outer = -1;
+  if (n === 4 && Math.abs(pts[0][1]) < 1e-3 && Math.abs(pts[1][1]) < 1e-3) outer = 2;
+  else {
+    let best = null;
+    for (let i = 0; i < n; i++) {
+      const a = pts[i], b = pts[(i + 1) % n];
+      if (Math.abs(a[1]) < 1e-3 && Math.abs(b[1]) < 1e-3) continue;
+      const midY = (a[1] + b[1]) / 2, len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (!best || midY > best.midY + 1e-3 || (Math.abs(midY - best.midY) <= 1e-3 && len > best.len)) { best = { midY, len }; outer = i; }
+    }
+  }
+  return outer < 0 ? null : { outer, right: outer, left: (outer + 1) % n, w: wNow > 0 ? wNow : p.w };
+}
+
+export function setTabSide(custom, id, which, value, wNow) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
+  if (!p || p.parent == null) return c;
+  let base = c, sides = tabSides(p, wNow);
+  if (!sides) {
+    const w = wNow > 0 ? wNow : p.w, h = p.h;
+    base = updateNetPanel(c, id, { shape: 'poly', w, h, pts: [[0, 0], [w, 0], [w, h], [0, h]], fit: undefined, corner: 0,
+      ptsR: undefined, ptsB: undefined, miterL: undefined, miterR: undefined, roundL: undefined, roundR: undefined });
+    sides = [h, h];
+  }
+  const v = clamp(num(value, sides[0]), 1, 3000);
+  return setTabSides(base, id, which === 'right' ? sides[0] : v, which === 'left' ? sides[1] : v, wNow);
+}
+
+export function tabAngles(p, wNow) {
+  if (!p || p.parent == null) return null;
+  const g = tabFreeGeom(p, wNow);
+  if (!g) return [p.miterL || 0, p.miterR || 0];
+  const deg = (v, base) => Math.round(Math.atan2(Math.max(0, v[0] - base), Math.max(1e-3, v[1])) * 1800 / Math.PI) / 10;
+  return [deg(p.pts[g.left], 0), deg(p.pts[g.right], g.w)];
+}
+
+export function setTabAngles(custom, id, left, right, wNow) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
+  if (!p || p.parent == null) return c;
+  const aL = clamp(num(left, 0), 0, 85), aR = clamp(num(right, 0), 0, 85);
+  if (p.shape !== 'poly') return updateNetPanel(c, id, { miterL: aL || undefined, miterR: aR || undefined });
+  const g = tabFreeGeom(p, wNow); if (!g) return c;
+  const pts = p.pts.map(q => q.slice()), r3 = v => Math.round(v * 1000) / 1000;
+  const L = pts[g.left], R = pts[g.right];
+  L[0] = r3(Math.min(g.w, Math.max(0, L[1] * Math.tan(aL * Math.PI / 180))));
+  R[0] = r3(Math.min(g.w, Math.max(0, g.w - R[1] * Math.tan(aR * Math.PI / 180))));
+  return updateNetPanel(c, id, { pts });
+}
+
+export function tabRadii(p) {
+  if (!p || p.parent == null) return null;
+  const g = tabFreeGeom(p, p.w);
+  if (!g) return [p.roundL || 0, p.roundR || 0];
+  return [(p.ptsR && +p.ptsR[g.left]) || 0, (p.ptsR && +p.ptsR[g.right]) || 0];
+}
+
+export function setTabRadii(custom, id, left, right) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
+  if (!p || p.parent == null) return c;
+  const rL = clamp(num(left, 0), 0, 500), rR = clamp(num(right, 0), 0, 500);
+  if (p.shape !== 'poly') return updateNetPanel(c, id, { roundL: rL || undefined, roundR: rR || undefined });
+  const g = tabFreeGeom(p, p.w); if (!g) return c;
+  let d = setVertexRadius(c, id, g.left, rL);
+  d = setVertexRadius(d, id, g.right, rR);
+  return d;
+}
+
+export function tabBulge(p, wNow) {
+  const g = tabFreeGeom(p, wNow);
+  return g ? (p.ptsB && +p.ptsB[g.outer]) || 0 : 0;
+}
+
+export function setTabBulge(custom, id, value, wNow) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
+  if (!p || p.parent == null) return c;
+  const d = p.shape === 'poly' ? c : toFreeForm(c, id, wNow);
+  const q = d.panels.find(x => x.id === id), g = tabFreeGeom(q, wNow);
+  return g ? setEdgeBulge(d, id, g.outer, value) : c;
+}
+
+export function setTabDepth(custom, id, value, wNow) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
+  if (!p || p.parent == null) return c;
+  const h = clamp(num(value, p.h), 2, 3000);
+  if (p.shape !== 'poly') return updateNetPanel(c, id, { h });
+  const maxY = Math.max(2, ...p.pts.map(q => q[1])), f = h / maxY, r3 = v => Math.round(v * 1000) / 1000;
+  return updateNetPanel(c, id, { h, pts: p.pts.map(q => [q[0], r3(q[1] * f)]) });
+}
+
+export function setTabWidth(custom, id, value) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
+  if (!p || p.parent == null) return c;
+  const w = clamp(num(value, p.w), 2, 3000);
+  if (p.shape !== 'poly') return updateNetPanel(c, id, { w, fit: undefined });
+  const f = w / Math.max(1, p.w), r3 = v => Math.round(v * 1000) / 1000;
+  const pts = p.pts.map(q => [r3(Math.abs(q[0] - p.w) < 1e-3 ? w : q[0] * f), q[1]]);
+  return updateNetPanel(c, id, { w, pts, fit: undefined });
+}
+
+export function applyTabPreset(custom, id, preset, wNow) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
+  if (!p || p.parent == null) return c;
+  const w = wNow > 0 ? wNow : p.w, h = p.h, r2 = v => Math.round(v * 100) / 100;
+  const base = { shape: 'rect', w, h, fit: undefined, pts: undefined, ptsR: undefined, ptsB: undefined,
+    miterL: undefined, miterR: undefined, roundL: undefined, roundR: undefined, corner: 0 };
+  if (preset === 'trapecio') return updateNetPanel(c, id, { ...base, miterL: 45, miterR: 45 });
+  if (preset === 'redondeada') { const r = r2(Math.min(10, w / 3)); return updateNetPanel(c, id, { ...base, roundL: r, roundR: r }); }
+  if (preset === 'asymIzq') return setTabSides(updateNetPanel(c, id, base), id, r2(h * 0.5), h, w);
+  if (preset === 'asymDer') return setTabSides(updateNetPanel(c, id, base), id, h, r2(h * 0.5), w);
+  if (preset === 'mediaLuna') {
+    const d = toFreeForm(updateNetPanel(c, id, base), id, w), q = d.panels.find(x => x.id === id), g = tabFreeGeom(q, w);
+    return g ? setEdgeBulge(d, id, g.outer, r2(Math.min(w / 2, 200))) : d;
+  }
+  return updateNetPanel(c, id, base);
+}
+
 /** Radio de redondeo de un vértice (forma libre). */
 export function setVertexRadius(custom, id, i, r) {
   const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id);
@@ -1453,6 +1572,162 @@ export function deleteNetPanel(custom, id) {
     panels = panels.concat([{ id: nextPanelId({ panels }), name: 'Pieza 1', parent: null, edge: 'far', w: 80, h: 40, shape: 'rect', corner: 0, angle: 90, role: 'design' }]);
   }
   return normalizeCustom({ ...c, panels });
+}
+
+// —— Portapapeles y espejo de caras / líneas ——
+const rnd3 = v => Math.round(v * 1000) / 1000;
+const clonePlain = o => JSON.parse(JSON.stringify(o));
+const swapLR = e => (e === 'xmin' ? 'xmax' : e === 'xmax' ? 'xmin' : e);
+const flipAlign = a => (a === 'start' ? 'end' : a === 'end' ? 'start' : a);
+const hasPts = p => p.shape === 'poly' && Array.isArray(p.pts) && p.pts.length >= 3;
+const mirrorXLine = (o, w) => { const r = { ...o, x1: rnd3(w - o.x1), x2: rnd3(w - o.x2) }; if (Number.isFinite(o.qx)) r.qx = rnd3(w - o.qx); return r; };
+
+function subtreeIds(panels, id) {
+  const ids = [id];
+  for (let i = 0; i < ids.length; i++) for (const p of panels) if (p.parent === ids[i] && !ids.includes(p.id)) ids.push(p.id);
+  return ids;
+}
+
+/**
+ * Espeja izquierda↔derecha el subárbol de `rootId` (x → w − x en el marco de cada cara). `panels`/`lines` son listas planas.
+ * Las caras que no son rectángulo puro ni forma libre pasan a forma libre para que los índices de lado estén definidos.
+ * Devuelve { panels, lines } nuevos (las caras fuera del subárbol no cambian).
+ */
+function mirrorSubtree(panels, lines, rootId) {
+  const ids = new Set(subtreeIds(panels, rootId));
+  const conv = new Map();
+  for (const p of panels) {
+    if (!ids.has(p.id)) continue;
+    conv.set(p.id, hasPts(p) || isPlainRect(p) ? p
+      : { ...p, shape: 'poly', pts: panelLocalPts(p).map(q => [rnd3(q[0]), rnd3(q[1])]), miterL: undefined, miterR: undefined, roundL: undefined, roundR: undefined });
+  }
+  const one = p => {
+    const w = p.w, n = hasPts(p) ? p.pts.length : 0, si = i => (n - 2 - i + n) % n; // lado i → lado espejado
+    const o = { ...p };
+    if (n) {
+      o.pts = p.pts.map(q => [rnd3(w - q[0]), q[1]]).reverse(); // invertir el orden conserva el sentido de giro
+      if (p.ptsR) o.ptsR = Array.from({ length: n }, (_, i) => +p.ptsR[i] || 0).reverse();
+      if (p.ptsB) { const B = new Array(n).fill(0); for (let i = 0; i < n; i++) B[si(i)] = +p.ptsB[i] || 0; o.ptsB = B; } // la curva conserva su signo (espejo + sentido invertido)
+    }
+    if (p.edgeTypes) o.edgeTypes = Object.fromEntries(Object.entries(p.edgeTypes).map(([k, v]) => [/^e\d+$/.test(k) && n ? 'e' + si(+k.slice(1)) : swapLR(k), v]));
+    o.miterL = p.miterR; o.miterR = p.miterL; o.roundL = p.roundR; o.roundR = p.roundL;
+    // Posición sobre el borde de la madre: solo se invierte si el borde corre en x (far/near/lados); en xmin/xmax el tramo es el mismo.
+    if (p.parent && p.edge !== 'xmin' && p.edge !== 'xmax') { o.shift = p.shift ? -p.shift : 0; o.align = flipAlign(p.align); }
+    if (p.id !== rootId) {
+      const par = conv.get(p.parent), pn = par && hasPts(par) ? par.pts.length : 0;
+      if (/^e\d+$/.test(p.edge) && pn) o.edge = 'e' + ((pn - 2 - +p.edge.slice(1) + pn) % pn);
+      else o.edge = swapLR(p.edge);
+    }
+    if (p.slits) o.slits = p.slits.map(q => mirrorXLine(q, w));
+    if (p.folds) o.folds = p.folds.map(q => [[rnd3(w - q[0][0]), q[0][1]], [rnd3(w - q[1][0]), q[1][1]]]);
+    return o;
+  };
+  const wOf = new Map([...conv].map(([k, p]) => [k, p.w]));
+  return {
+    panels: panels.map(p => (ids.has(p.id) ? one(conv.get(p.id)) : p)),
+    lines: lines.map(l => (ids.has(l.panelId) ? mirrorXLine(l, wOf.get(l.panelId)) : l))
+  };
+}
+
+/** Espeja una cara y todo lo que cuelga de ella (izquierda↔derecha, también las líneas libres). */
+export function mirrorPanel(custom, id) {
+  const c = normalizeCustom(custom);
+  if (!c.panels.some(p => p.id === id)) return c;
+  const r = mirrorSubtree(c.panels, c.lines, id);
+  return normalizeCustom({ ...c, panels: r.panels, lines: r.lines });
+}
+
+/** Copia una cara con todo su subárbol y sus líneas libres, con ids relativos. null si no existe. */
+export function copyPanel(custom, id) {
+  const c = normalizeCustom(custom);
+  if (!c.panels.some(p => p.id === id)) return null;
+  const ids = subtreeIds(c.panels, id), rel = new Map(ids.map((x, i) => [x, 'c' + i]));
+  const panels = ids.map(x => { const p = c.panels.find(q => q.id === x); return clonePlain({ ...p, id: rel.get(x), parent: x === id ? null : rel.get(p.parent) }); });
+  const lines = c.lines.filter(l => rel.has(l.panelId)).map((l, i) => clonePlain({ ...l, id: 'k' + i, panelId: rel.get(l.panelId) }));
+  return { kind: 'panel', rootId: 'c0', srcEdge: c.panels.find(p => p.id === id).edge, srcHinged: !!c.panels.find(p => p.id === id).parent, panels, lines };
+}
+
+/**
+ * Pega un portapapeles de cara sobre el borde `edge` de `parentId` (parentId null = pieza independiente).
+ * Conserva el tamaño absoluto (salvo `fit: true`: el ancho sigue al borde). Si el borde está ocupado o no existe, devuelve `custom` sin cambios.
+ * La raíz pegada es la primera cara nueva (`result.panels[custom.panels.length]`).
+ */
+export function pastePanel(custom, clip, parentId, edge, opt = {}) {
+  const c = normalizeCustom(custom);
+  if (!clip || clip.kind !== 'panel' || !clip.panels || !clip.panels.length) return c;
+  let pe = null;
+  if (parentId != null) {
+    const parent = c.panels.find(p => p.id === parentId);
+    pe = parent && panelEdgeList(parent).find(e => e.id === edge);
+    if (!pe || !edgeFree(c, parentId, edge)) return c;
+  }
+  let panels = clonePlain(clip.panels), lines = clonePlain(clip.lines || []);
+  if (opt.mirror) { // la raíz sigue «colgada» de su borde de origen para invertir su posición sobre él
+    const r0 = panels.find(p => p.id === clip.rootId);
+    if (clip.srcHinged) { r0.parent = ' '; r0.edge = clip.srcEdge; }
+    ({ panels, lines } = mirrorSubtree(panels, lines, clip.rootId));
+  }
+  const tmp = { panels: c.panels.slice(), lines: c.lines.slice() }, map = new Map();
+  for (const p of panels) { const id = nextPanelId(tmp); map.set(p.id, id); tmp.panels.push({ id }); }
+  const newPanels = panels.map(p => {
+    const root = p.id === clip.rootId, q = { ...p, id: map.get(p.id), name: (p.name || 'Cara') + ' (copia)', role: 'design' };
+    if (!root) return { ...q, parent: map.get(p.parent) };
+    return parentId == null ? { ...q, parent: null, edge: 'far', shift: 0, align: 'center' }
+      : { ...q, parent: parentId, edge, w: p.fit ? pe.len : p.w };
+  });
+  const newLines = lines.map(l => { const id = nextLineId(tmp); tmp.lines.push({ id }); return { ...l, id, panelId: map.get(l.panelId) }; });
+  return normalizeCustom({ ...c, panels: [...c.panels, ...newPanels], lines: [...c.lines, ...newLines] });
+}
+
+// Borde de la madre que es el reflejo (x → w − x) de `edge`; null si no hay; el propio borde si es simétrico.
+function mirrorEdgeOf(parent, edge) {
+  const list = panelEdgeList(parent), e = list.find(x => x.id === edge);
+  if (!e) return null;
+  if (!e.a) return swapLR(edge);
+  const mp = q => [parent.w - q[0], q[1]], A = mp(e.a), B = mp(e.b), same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.5;
+  const m = list.find(x => x.a && ((same(x.a, B) && same(x.b, A)) || (same(x.a, A) && same(x.b, B))));
+  return m ? m.id : null;
+}
+
+/**
+ * Duplica una cara (con subárbol) en el borde simétrico de su madre si está libre (copia espejada), si no en el borde opuesto
+ * (far↔near) o en el siguiente borde libre. Una pieza raíz se copia como pieza independiente. Devuelve { custom, id } (id null si no hay sitio).
+ */
+export function duplicatePanel(custom, id) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === id), clip = copyPanel(c, id);
+  if (!p || !clip) return { custom: c, id: null };
+  const done = r => (r.panels.length > c.panels.length ? { custom: r, id: r.panels[c.panels.length].id } : { custom: c, id: null });
+  if (!p.parent) return done(pastePanel(c, clip, null, 'far'));
+  const parent = c.panels.find(x => x.id === p.parent);
+  if (!parent) return { custom: c, id: null };
+  const edges = panelEdgeList(parent).map(e => e.id), free = e => !!e && e !== p.edge && edges.includes(e) && edgeFree(c, parent.id, e);
+  const mir = mirrorEdgeOf(parent, p.edge);
+  if (free(mir)) return done(pastePanel(c, clip, parent.id, mir, { mirror: true }));
+  const next = [p.edge === 'far' ? 'near' : p.edge === 'near' ? 'far' : null, ...edges].find(free);
+  return next ? done(pastePanel(c, clip, parent.id, next)) : { custom: c, id: null };
+}
+
+/** Espeja una línea libre respecto al eje vertical de su cara (x → w − x). */
+export function mirrorLine(custom, lineId) {
+  const c = normalizeCustom(custom), l = c.lines.find(x => x.id === lineId), p = l && c.panels.find(x => x.id === l.panelId);
+  if (!p) return c;
+  return normalizeCustom({ ...c, lines: c.lines.map(x => (x.id === lineId ? mirrorXLine(x, p.w) : x)) });
+}
+
+/** Copia una línea libre (coordenadas locales de su cara). null si no existe. */
+export function copyLine(custom, lineId) {
+  const l = normalizeCustom(custom).lines.find(x => x.id === lineId);
+  if (!l) return null;
+  const { id, panelId, ...rest } = clonePlain(l);
+  return { kind: 'line', line: rest };
+}
+
+/** Pega una línea copiada en la cara `panelId` con las mismas coordenadas locales (espejadas si `mirror`). */
+export function pasteLine(custom, clip, panelId, opt = {}) {
+  const c = normalizeCustom(custom), p = c.panels.find(x => x.id === panelId);
+  if (!p || !clip || clip.kind !== 'line') return c;
+  const line = { ...clonePlain(clip.line), id: nextLineId(c), panelId };
+  return normalizeCustom({ ...c, lines: [...c.lines, opt.mirror ? mirrorXLine(line, p.w) : line] });
 }
 
 // —— Presets de caja rápida (mode box) ——
